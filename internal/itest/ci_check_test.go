@@ -232,6 +232,26 @@ func TestCICheck(t *testing.T) {
 		required["spec"] || required["rolled_back"] {
 		t.Fatalf("SVC-06, SVC-07, SVC-18: %v", required)
 	}
+	// FTR.HMR.SPEC-0007 RDR-01, RDR-02: a released feature whose folder left the repository of specifications
+	// is no longer required; its test cases stay in the answer, so the IDs in the code remain known, and the
+	// return of the folder makes it required again.
+	_, err = pool.Exec(ctx, `UPDATE features SET repo_deleted_at = now() WHERE id = $1`, featureID["released"])
+	must(t, err)
+	code, body = get("booking", job("FMS/Booking"))
+	known := false
+	for _, c := range body["cases"].([]any) {
+		if c.(map[string]any)["id"] == "BOOK-01" {
+			known = true
+		}
+	}
+	if code != 200 || featureRequired(body, "FTR.FMS.CAR-0001") || !known {
+		t.Fatalf("RDR-01: %d %v", code, body)
+	}
+	_, err = pool.Exec(ctx, `UPDATE features SET repo_deleted_at = NULL WHERE id = $1`, featureID["released"])
+	must(t, err)
+	if code, body = get("booking", job("FMS/Booking")); code != 200 || !featureRequired(body, "FTR.FMS.CAR-0001") {
+		t.Fatalf("RDR-02: %d %v", code, body)
+	}
 	// SVC-16: another pull request, and the default branch, do not make the open PR of a feature required
 	if code, body = getQ("booking", job("FMS/Booking"), "head=hammurapi/FTR.FMS.CAR-0003/booking"); code != 200 ||
 		featureRequired(body, "FTR.FMS.CAR-0002") {
