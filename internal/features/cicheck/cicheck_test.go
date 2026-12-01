@@ -38,26 +38,28 @@ func TestAddInclude(t *testing.T) {
 	}
 }
 
-// FTR.HMR.SPEC-0002 R8: a feature is required when its service PR is merged or it is released, and in the
-// check of its own pull request; the phase alone does not make it required.
+// FTR.HMR.SPEC-0002 R8 and FTR.HMR.SPEC-0007 RDR-01: a feature is required when its service PR is merged or it
+// is released, and in the check of its own pull request; the phase alone does not make it required, and a
+// feature whose folder left the repository is not required even when released.
 func TestRequired(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		phase          domain.FeaturePhase
-		merged, atHead bool
-		want           bool
+		name                    string
+		phase                   domain.FeaturePhase
+		merged, atHead, deleted bool
+		want                    bool
 	}{
-		{"released", domain.PhaseReleased, false, false, true},
-		{"codegen, the default branch", domain.PhaseCodegen, false, false, false},
-		{"validation, another pull request", domain.PhaseValidation, false, false, false},
-		{"validation, its own pull request", domain.PhaseValidation, false, true, true},
-		{"in_release before the merge", domain.PhaseInRelease, false, false, false},
-		{"a merged pull request", domain.PhaseValidation, true, false, true},
-		{"spec", domain.PhaseSpec, false, false, false},
-		{"indexed", domain.PhaseIndexed, false, false, false},
-		{"rolled back, the PR was merged", domain.PhaseRolledBack, true, false, false},
+		{"released", domain.PhaseReleased, false, false, false, true},
+		{"released, the folder left the repository", domain.PhaseReleased, false, false, true, false},
+		{"codegen, the default branch", domain.PhaseCodegen, false, false, false, false},
+		{"validation, another pull request", domain.PhaseValidation, false, false, false, false},
+		{"validation, its own pull request", domain.PhaseValidation, false, true, false, true},
+		{"in_release before the merge", domain.PhaseInRelease, false, false, false, false},
+		{"a merged pull request", domain.PhaseValidation, true, false, false, true},
+		{"spec", domain.PhaseSpec, false, false, false, false},
+		{"indexed", domain.PhaseIndexed, false, false, false, false},
+		{"rolled back, the PR was merged", domain.PhaseRolledBack, true, false, false, false},
 	} {
-		if got := required(tc.phase, tc.merged, tc.atHead); got != tc.want {
+		if got := required(tc.phase, tc.merged, tc.atHead, tc.deleted); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}

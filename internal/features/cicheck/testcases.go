@@ -54,8 +54,13 @@ type Case struct {
 // required tells whether the automated test cases of a feature must be in the checked revision (tech §3.1):
 // the code is already in the default branch of the service — its PR is merged or the feature is released — or
 // this run checks the pull request of the feature itself. Nothing is merged to the default branch during
-// development (FTR.HMR.CMN-0002 §4), so the phase alone does not make a feature required.
-func required(phase domain.FeaturePhase, merged, atHead bool) bool {
+// development (FTR.HMR.CMN-0002 §4), so the phase alone does not make a feature required. A feature whose
+// folder left the repository of specifications is not required: its tests may stay, but they are no longer
+// asked for (FTR.HMR.SPEC-0002 R8).
+func required(phase domain.FeaturePhase, merged, atHead, repoDeleted bool) bool {
+	if repoDeleted {
+		return false
+	}
 	switch phase {
 	case domain.PhaseReleased:
 		return true
@@ -78,7 +83,7 @@ func clip(v string) string {
 // and sha name the pull request under check, empty outside a pull request.
 func (s *Service) testCases(ctx context.Context, serviceID uuid.UUID, key, head, sha string) (*TestCases, error) {
 	out := &TestCases{ContractVersion: contract.Version, Service: key, Features: []CaseFeature{}, Cases: []Case{}}
-	rows, err := s.pool.Query(ctx, `SELECT f.unique_id, f.phase::text,
+	rows, err := s.pool.Query(ctx, `SELECT f.unique_id, f.phase::text, f.repo_deleted_at IS NOT NULL AS repo_deleted,
 		EXISTS (SELECT 1 FROM pull_requests p WHERE p.feature_id = f.id AND p.service_id = $1
 			AND p.kind = 'service' AND p.state = 'merged') AS merged,
 		EXISTS (SELECT 1 FROM pull_requests p WHERE p.feature_id = f.id AND p.service_id = $1
@@ -91,12 +96,12 @@ func (s *Service) testCases(ctx context.Context, serviceID uuid.UUID, key, head,
 	}
 	for rows.Next() {
 		var f CaseFeature
-		var merged, atHead bool
-		if err := rows.Scan(&f.Key, &f.Phase, &merged, &atHead); err != nil {
+		var merged, atHead, repoDeleted bool
+		if err := rows.Scan(&f.Key, &f.Phase, &repoDeleted, &merged, &atHead); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		f.Required = required(domain.FeaturePhase(f.Phase), merged, atHead)
+		f.Required = required(domain.FeaturePhase(f.Phase), merged, atHead, repoDeleted)
 		out.Features = append(out.Features, f)
 	}
 	rows.Close()
