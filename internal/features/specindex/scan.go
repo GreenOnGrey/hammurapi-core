@@ -38,7 +38,13 @@ type known struct {
 	id          uuid.UUID
 	key, phase  string
 	repoDeleted bool
-	dir         string
+	// hadDocs: the index holds documents of the feature, so its folder was in
+	// the main branch; merged: a service PR of the feature is merged, so its
+	// code is in the main branch. Both mark a folder that left it
+	// or its service PR is merged (FTR.HMR.SPEC-0007 R2).
+	hadDocs bool
+	merged  bool
+	dir     string
 }
 
 // problem is an open indexing problem found by this run.
@@ -275,21 +281,20 @@ func (s *Service) check(ctx context.Context) (result, error) {
 		knownByKey[k] = &known{id: id, key: k, phase: "indexed", dir: c.f.dir}
 	}
 
-	// Deleted from the repository (R7) and returned folders.
+	// Deleted from the repository (R7) and returned folders. A feature in work keeps the mark too
+	// when its documents were in the index: the folder was in the main branch and left it
+	// or its service PR is merged (FTR.HMR.SPEC-0007 R2).
 	for _, kf := range knownByKey {
-		if kf.phase != "indexed" && kf.phase != "released" {
-			continue
-		}
 		_, present := dirs[kf.dir]
 		switch {
-		case !present:
+		case !present && kf.phase != "deleted" && (kf.phase == "indexed" || kf.phase == "released" || kf.hadDocs || kf.merged):
 			problems = append(problems, problem{path: kf.dir, key: kf.key, kind: KindDeleted, details: map[string]any{"phase": kf.phase}})
 			if !kf.repoDeleted {
 				if _, err := s.pool.Exec(ctx, `UPDATE features SET repo_deleted_at = now() WHERE id = $1 AND repo_deleted_at IS NULL`, kf.id); err != nil {
 					return res, err
 				}
 			}
-		case kf.repoDeleted:
+		case present && kf.repoDeleted:
 			if _, err := s.pool.Exec(ctx, `UPDATE features SET repo_deleted_at = NULL WHERE id = $1`, kf.id); err != nil {
 				return res, err
 			}
@@ -365,7 +370,10 @@ func (s *Service) waitingForParent(ctx context.Context) (map[string]waitingParen
 }
 
 func (s *Service) knownFeatures(ctx context.Context) (map[string]*known, error) {
-	rows, err := s.pool.Query(ctx, `SELECT f.id, f.unique_id, f.phase::text, f.repo_deleted_at IS NOT NULL, d.key, sy.key
+	rows, err := s.pool.Query(ctx, `SELECT f.id, f.unique_id, f.phase::text, f.repo_deleted_at IS NOT NULL,
+		EXISTS (SELECT 1 FROM spec_documents doc WHERE doc.feature_key = f.unique_id),
+		EXISTS (SELECT 1 FROM pull_requests p WHERE p.feature_id = f.id AND p.kind = 'service' AND p.state = 'merged'),
+		d.key, sy.key
 		FROM features f JOIN systems sy ON sy.id = f.system_id JOIN domains d ON d.id = sy.domain_id`)
 	if err != nil {
 		return nil, err
@@ -375,7 +383,7 @@ func (s *Service) knownFeatures(ctx context.Context) (map[string]*known, error) 
 	for rows.Next() {
 		var k known
 		var dk, sk string
-		if err := rows.Scan(&k.id, &k.key, &k.phase, &k.repoDeleted, &dk, &sk); err != nil {
+		if err := rows.Scan(&k.id, &k.key, &k.phase, &k.repoDeleted, &k.hadDocs, &k.merged, &dk, &sk); err != nil {
 			return nil, err
 		}
 		k.dir = "specs/" + dk + "/" + sk + "/" + k.key + "/"
