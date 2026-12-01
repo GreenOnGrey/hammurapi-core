@@ -258,6 +258,9 @@ func TestSpecIndex(t *testing.T) {
 		t.Fatalf("%d blobs read without changes", repo.reads)
 	}
 
+	// FTR.HMR.SPEC-0007 RDR-03: a feature in work keeps the mark when its documents were in the index.
+	_, err = db.Exec(ctx, `UPDATE features SET phase = 'validation' WHERE unique_id = 'FTR.FMS.CAR-0042'`)
+	must(t, err)
 	// DEL-01, DEL-02: a folder removed from the branch, then returned.
 	repo.remove("specs/FMS/CAR/FTR.FMS.CAR-0042/")
 	runCheck()
@@ -269,11 +272,36 @@ func TestSpecIndex(t *testing.T) {
 	if _, err := svc.Document(ctx, "FTR.FMS.CAR-0042", "product"); err == nil {
 		t.Fatal("a deleted specification left the navigator")
 	}
+	// and an indexed feature keeps it on the next check
+	_, err = db.Exec(ctx, `UPDATE features SET phase = 'indexed' WHERE unique_id = 'FTR.FMS.CAR-0042'`)
+	must(t, err)
+	runCheck()
+	must(t, db.QueryRow(ctx, `SELECT repo_deleted_at IS NOT NULL FROM features WHERE unique_id = 'FTR.FMS.CAR-0042'`).Scan(&deleted))
+	if !deleted {
+		t.Fatal("repo_deleted_at lost after the phase changed")
+	}
 	repo.set("specs/FMS/CAR/FTR.FMS.CAR-0042/product/spec.md", "# Weekend tariffs\n")
 	runCheck()
 	must(t, db.QueryRow(ctx, `SELECT repo_deleted_at IS NOT NULL FROM features WHERE unique_id = 'FTR.FMS.CAR-0042'`).Scan(&deleted))
 	if deleted {
 		t.Fatal("repo_deleted_at not reset")
+	}
+
+	// FTR.HMR.SPEC-0007 RDR-04: a feature in work without documents in the index, whose service PR
+	// is merged, is marked too: its code is in the main branch, its folder is not.
+	_, err = db.Exec(ctx, `INSERT INTO services (key, name, repo) VALUES ('booking', 'Booking', 'o/booking')`)
+	must(t, err)
+	_, err = db.Exec(ctx, `INSERT INTO features (unique_id, system_id, number, title, branch_name, pr_number, pr_url, phase)
+		SELECT 'FTR.FMS.CAR-0044', id, 44, 'F', 'b', 44, 'http://pr', 'validation' FROM systems WHERE key = 'CAR'`)
+	must(t, err)
+	_, err = db.Exec(ctx, `INSERT INTO pull_requests (repo, number, url, title, branch, kind, feature_id, service_id, by_agent, state, head_sha)
+		SELECT 'o/booking', 44, 'http://pr', 'F', 'b', 'service', f.id, s.id, true, 'merged', 'sha44'
+		FROM features f, services s WHERE f.unique_id = 'FTR.FMS.CAR-0044' AND s.key = 'booking'`)
+	must(t, err)
+	runCheck()
+	must(t, db.QueryRow(ctx, `SELECT repo_deleted_at IS NOT NULL FROM features WHERE unique_id = 'FTR.FMS.CAR-0044'`).Scan(&deleted))
+	if !deleted {
+		t.Fatal("a feature in work with a merged service PR is not marked")
 	}
 
 	// SCN-05: "Check now" twice gives one queued run; SCN-10: a push only delays a pending push run.
