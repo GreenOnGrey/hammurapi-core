@@ -153,6 +153,9 @@ func projectServices(ctx context.Context, cd *cycledata.DB, featureID uuid.UUID,
 	if err := cd.ReplaceRequirementServices(ctx, featureID, byService); err != nil {
 		return err
 	}
+	if err := cd.BackfillPRRequirements(ctx, featureID); err != nil {
+		return err
+	}
 	if len(res.UnknownServices) > 0 {
 		slog.WarnContext(ctx, "the specification names services missing in the catalog", "feature", featureID, "services", res.UnknownServices)
 	}

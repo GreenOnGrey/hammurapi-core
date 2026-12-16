@@ -373,10 +373,11 @@ func (d *DB) FeaturePRs(ctx context.Context, featureID uuid.UUID, kind string) (
 	return d.prs(ctx, `p.feature_id = $1 AND p.kind::text = $2`, featureID, kind)
 }
 
-// ServicePR returns the open (or merged) service PR of a feature for a service.
+// ServicePR returns the open (or merged) service PR of a feature for a service,
+// preferring an open one to an older merged PR.
 func (d *DB) ServicePR(ctx context.Context, featureID, serviceID uuid.UUID) (*PR, error) {
 	p, err := scanPR(d.q.QueryRow(ctx, `SELECT `+prCols+prFrom+` WHERE p.feature_id = $1 AND p.service_id = $2 AND p.kind = 'service'
-		AND p.state <> 'closed' ORDER BY p.created_at DESC LIMIT 1`, featureID, serviceID))
+		AND p.state <> 'closed' ORDER BY (p.state = 'open') DESC, p.created_at DESC LIMIT 1`, featureID, serviceID))
 	return p, nf(err)
 }
 
@@ -461,6 +462,37 @@ func (d *DB) MarkPRMerged(ctx context.Context, id uuid.UUID, mergeSHA string, by
 // MarkPRClosed records a close without merge.
 func (d *DB) MarkPRClosed(ctx context.Context, id uuid.UUID) error {
 	_, err := d.q.Exec(ctx, `UPDATE pull_requests SET state = 'closed' WHERE id = $1 AND state = 'open'`, id)
+	return err
+}
+
+// RequirementsForService returns the requirement IDs mapped to the service of a feature.
+func (d *DB) RequirementsForService(ctx context.Context, featureID, serviceID uuid.UUID) ([]string, error) {
+	rows, err := d.q.Query(ctx, `SELECT req_id FROM requirement_services WHERE feature_id = $1 AND service_id = $2 ORDER BY req_id`, featureID, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// BackfillPRRequirements links service PRs of a feature that have no requirements
+// to the requirements of their service in requirement_services.
+func (d *DB) BackfillPRRequirements(ctx context.Context, featureID uuid.UUID) error {
+	_, err := d.q.Exec(ctx, `INSERT INTO pr_requirements (pr_id, req_id)
+		SELECT p.id, rs.req_id
+		FROM pull_requests p
+		JOIN requirement_services rs ON rs.feature_id = p.feature_id AND rs.service_id = p.service_id
+		WHERE p.feature_id = $1 AND p.kind = 'service'
+		  AND NOT EXISTS (SELECT 1 FROM pr_requirements x WHERE x.pr_id = p.id)
+		ON CONFLICT DO NOTHING`, featureID)
 	return err
 }
 

@@ -629,6 +629,13 @@ func storePR(ctx context.Context, cd *cycledata.DB, t *cycledata.Task, res Resul
 			return err
 		}
 	}
+	if len(res.Requirements) == 0 && t.FeatureID != nil {
+		// A service mapping may be projected after the task was described: keep
+		// the PR linked to the requirements of its service.
+		if reqs, err := cd.RequirementsForService(ctx, *t.FeatureID, t.ServiceID); err == nil {
+			res.Requirements = reqs
+		}
+	}
 	if len(res.Requirements) > 0 {
 		return cd.SetPRRequirements(ctx, pr.ID, res.Requirements)
 	}
