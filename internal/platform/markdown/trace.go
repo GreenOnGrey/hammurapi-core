@@ -174,11 +174,40 @@ func tables(doc string) []table {
 }
 
 func splitRow(t string) []string {
-	t = strings.TrimSuffix(strings.TrimPrefix(t, "|"), "|")
-	parts := strings.Split(t, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
+	t = strings.TrimSpace(t)
+	t = strings.TrimPrefix(t, "|")
+	if strings.HasSuffix(t, "|") && !strings.HasSuffix(t, "\\|") {
+		t = strings.TrimSuffix(t, "|")
 	}
+	var parts []string
+	var b strings.Builder
+	escaped := false
+	for _, r := range t {
+		if escaped {
+			if r == '|' {
+				b.WriteRune('|')
+			} else {
+				b.WriteRune('\\')
+				b.WriteRune(r)
+			}
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		if r == '|' {
+			parts = append(parts, strings.TrimSpace(b.String()))
+			b.Reset()
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if escaped {
+		b.WriteRune('\\')
+	}
+	parts = append(parts, strings.TrimSpace(b.String()))
 	return parts
 }
 
