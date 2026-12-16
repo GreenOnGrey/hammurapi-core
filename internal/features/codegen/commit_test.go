@@ -41,6 +41,7 @@ func TestCommitRetriesNotFoundOnNewBranch(t *testing.T) {
 		p.EXPECT().CreateBranch(ctx, "tok", d.Branch, "base").Return(nil),
 		p.EXPECT().Commit(ctx, "tok", d.Branch, gomock.Any(), changes).Return("", git.ErrNotFound),
 		p.EXPECT().Commit(ctx, "tok", d.Branch, gomock.Any(), changes).Return("c1", nil),
+		p.EXPECT().FindOpenPR(ctx, "tok", d.Branch).Return(nil, git.ErrNotFound),
 		p.EXPECT().CreatePR(ctx, "tok", d.Branch, "main", "FTR.FMS.CAR-0005 booking: Usage", gomock.Any()).
 			Return(&git.PR{Number: 7, URL: "u"}, nil),
 	)
@@ -127,6 +128,7 @@ func TestRetrySteps(t *testing.T) {
 		p.EXPECT().DefaultBranch(ctx, "tok").Return("main", nil),
 		p.EXPECT().BranchHead(ctx, "tok", d.Branch).Return("base", nil),
 		p.EXPECT().Commit(ctx, "tok", d.Branch, gomock.Any(), changes).Return("c2", nil),
+		p.EXPECT().FindOpenPR(ctx, "tok", d.Branch).Return(nil, git.ErrNotFound),
 		p.EXPECT().CreatePR(ctx, "tok", d.Branch, "main", gomock.Any(), gomock.Any()).Return(&git.PR{Number: 9, URL: "u"}, nil),
 	)
 	res := retrySteps(ctx, p, "tok", d, prev, changes)
@@ -152,9 +154,57 @@ func TestRetrySteps(t *testing.T) {
 		p.EXPECT().BranchHead(ctx, "tok", "main").Return("m1", nil),
 		p.EXPECT().CreateBranch(ctx, "tok", d.Branch, "m1").Return(nil),
 		p.EXPECT().Commit(ctx, "tok", d.Branch, gomock.Any(), changes).Return("c3", nil),
+		p.EXPECT().FindOpenPR(ctx, "tok", d.Branch).Return(nil, git.ErrNotFound),
 		p.EXPECT().CreatePR(ctx, "tok", d.Branch, "main", gomock.Any(), gomock.Any()).Return(&git.PR{Number: 10, URL: "u"}, nil),
 	)
 	if res := retrySteps(ctx, p, "tok", d, Result{BranchHead: "base"}, changes); res.Status != "succeeded" {
 		t.Fatalf("RTC-06 %+v", res)
+	}
+}
+
+// FTR.HMR.DEV-0004 qa PRT-04: an open PR of the branch is updated, not created again.
+func TestCommitUsesExistingPR(t *testing.T) {
+	noPauses(t)
+	ctx := context.Background()
+	d := commitDescription()
+	changes := []git.FileChange{{Path: "a.go", Content: []byte("package a")}}
+	p := gmocks.NewMockProvider(gomock.NewController(t))
+	gomock.InOrder(
+		p.EXPECT().DefaultBranch(ctx, "tok").Return("main", nil),
+		p.EXPECT().BranchHead(ctx, "tok", d.Branch).Return("head", nil),
+		p.EXPECT().Commit(ctx, "tok", d.Branch, gomock.Any(), changes).Return("c2", nil),
+		p.EXPECT().FindOpenPR(ctx, "tok", d.Branch).Return(&git.PRInfo{Number: 22, URL: "http://pr/22", Title: "Existing", State: "open"}, nil),
+	)
+	res := commit(ctx, p, "tok", d, Result{}, changes, "done")
+	if res.Status != "succeeded" || res.PRNumber != 22 || res.PRURL != "http://pr/22" || res.PRTitle != "Existing" {
+		t.Fatalf("result %+v", res)
+	}
+	if got := stepsOf(res); got != "branch:ok commit:ok pr:ok" || res.Steps[2].Detail != "updated #22" {
+		t.Fatalf("steps %s %+v", got, res.Steps)
+	}
+}
+
+// PRT-04: a create refused as a duplicate finds the existing PR and succeeds.
+func TestCommitFallsBackToExistingPR(t *testing.T) {
+	noPauses(t)
+	ctx := context.Background()
+	d := commitDescription()
+	changes := []git.FileChange{{Path: "a.go", Content: []byte("package a")}}
+	p := gmocks.NewMockProvider(gomock.NewController(t))
+	gomock.InOrder(
+		p.EXPECT().DefaultBranch(ctx, "tok").Return("main", nil),
+		p.EXPECT().BranchHead(ctx, "tok", d.Branch).Return("head", nil),
+		p.EXPECT().Commit(ctx, "tok", d.Branch, gomock.Any(), changes).Return("c2", nil),
+		p.EXPECT().FindOpenPR(ctx, "tok", d.Branch).Return(nil, git.ErrNotFound),
+		p.EXPECT().CreatePR(ctx, "tok", d.Branch, "main", gomock.Any(), gomock.Any()).
+			Return(nil, &git.APIError{Provider: "github", Status: 422, Message: "A pull request already exists"}),
+		p.EXPECT().FindOpenPR(ctx, "tok", d.Branch).Return(&git.PRInfo{Number: 22, URL: "http://pr/22", Title: "Existing", State: "open"}, nil),
+	)
+	res := commit(ctx, p, "tok", d, Result{}, changes, "done")
+	if res.Status != "succeeded" || res.PRNumber != 22 || res.PRURL != "http://pr/22" {
+		t.Fatalf("result %+v", res)
+	}
+	if got := stepsOf(res); got != "branch:ok commit:ok pr:ok" || res.Steps[2].Detail != "updated #22" {
+		t.Fatalf("steps %s %+v", got, res.Steps)
 	}
 }

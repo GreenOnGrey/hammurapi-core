@@ -134,6 +134,9 @@ func ReadChanges(r io.Reader) ([]git.FileChange, string, []string, error) {
 			warnings = append(warnings, "dropped a change outside the working copy: "+ch.Path)
 			continue
 		}
+		if p == ".hammurapi" || strings.HasPrefix(p, ".hammurapi/") {
+			continue // the base files of update_pr are for reading, not a change of the work
+		}
 		if p == PlanFile {
 			plan = string(files[p])
 			continue
@@ -244,25 +247,44 @@ func commit(ctx context.Context, p git.Provider, token string, d *Description, r
 	res.Branch, res.HeadSHA, res.BranchHead = d.Branch, sha, sha
 	res.step(StepCommit, StepOK, fmt.Sprintf("%s · %d files", shortSHA(sha), len(changes)))
 	number := d.Input.PRNumber
+	found, created := false, false
+	if number == 0 {
+		// A branch of an earlier run of the feature (or of a failed retry of
+		// the commit) may already have an open PR: update it instead of asking
+		// GitHub/GitLab to create a second one.
+		if existing, err := p.FindOpenPR(ctx, token, d.Branch); err == nil && existing != nil {
+			number, res.PRURL, res.PRTitle, found = existing.Number, existing.URL, existing.Title, true
+		}
+	}
 	if number == 0 {
 		title := fmt.Sprintf("%s %s: %s", d.Feature, d.Service, d.FeatureTitle)
 		pr, err := p.CreatePR(ctx, token, d.Branch, base, title, prBody(d, res))
 		if err != nil {
-			err = fmt.Errorf("create PR: %w", err)
-			res.step(StepPR, StepFailed, err.Error())
-			return withErr(res, ClassGit, err)
-		}
-		// FTR.HMR.DEV-0004 R2: the row of the PR shows its title, not the answer of the agent.
-		number, res.PRURL, res.PRTitle = pr.Number, pr.URL, title
-		res.step(StepPR, StepOK, fmt.Sprintf("created #%d", number))
-		if d.Autonomy == "pr" && len(d.Reviewers) > 0 {
-			if err := p.RequestReview(ctx, token, number, d.Reviewers); err != nil {
-				slog.Warn("request review failed", "err", err)
+			// A race with another task or an existing PR the lookup missed:
+			// use it if the provider has it, otherwise report the refusal.
+			if existing, ferr := p.FindOpenPR(ctx, token, d.Branch); ferr == nil && existing != nil {
+				number, res.PRURL, res.PRTitle, found = existing.Number, existing.URL, existing.Title, true
+			} else {
+				err = fmt.Errorf("create PR: %w", err)
+				res.step(StepPR, StepFailed, err.Error())
+				return withErr(res, ClassGit, err)
+			}
+		} else {
+			// FTR.HMR.DEV-0004 R2: the row of the PR shows its title, not the answer of the agent.
+			number, res.PRURL, res.PRTitle, created = pr.Number, pr.URL, title, true
+			res.step(StepPR, StepOK, fmt.Sprintf("created #%d", number))
+			if d.Autonomy == "pr" && len(d.Reviewers) > 0 {
+				if err := p.RequestReview(ctx, token, number, d.Reviewers); err != nil {
+					slog.Warn("request review failed", "err", err)
+				}
 			}
 		}
-	} else {
-		if pr, err := p.GetPR(ctx, token, number); err == nil {
-			res.PRURL = pr.URL
+	}
+	if number != 0 && !created {
+		if !found {
+			if pr, err := p.GetPR(ctx, token, number); err == nil {
+				res.PRURL = pr.URL
+			}
 		}
 		res.step(StepPR, StepOK, fmt.Sprintf("updated #%d", number))
 		if d.Type == TaskReview {

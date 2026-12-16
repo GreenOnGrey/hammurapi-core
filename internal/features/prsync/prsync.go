@@ -29,9 +29,10 @@ const batch = 100
 // State is a PR as the provider has it; an empty field is not known and changes nothing. CI is the
 // status of the checks of Head, so a status is never written onto another head.
 type State struct {
-	Title string
-	Head  string
-	CI    string // success | failure | pending | none
+	Title     string
+	Head      string
+	CI        string // success | failure | pending | none
+	Mergeable *bool  // nil — not known
 }
 
 // Service applies the state of the provider to PRs.
@@ -69,6 +70,13 @@ func (s *Service) Apply(ctx context.Context, pr cycledata.PR, st State) (bool, e
 				return err
 			}
 			changed = true
+		}
+		if st.Mergeable != nil && (pr.Mergeable == nil || *pr.Mergeable != *st.Mergeable) {
+			if err := cd.SetPRMergeable(ctx, pr.ID, *st.Mergeable); err != nil {
+				return err
+			}
+			changed = true
+			payload["mergeable"] = *st.Mergeable
 		}
 		// tech decision 11: «no checks» does not take the place of a status from a JUnit report
 		keepReport := st.CI == git.CINone && cur != nil && (*cur == git.CISuccess || *cur == git.CIFailure)
@@ -221,7 +229,7 @@ func (s *Service) one(ctx context.Context, pr cycledata.PR, tokens map[string]st
 	if info.HeadSHA == "" {
 		return false, errors.New("the provider gave no head of the PR")
 	}
-	st := State{Title: info.Title, Head: info.HeadSHA}
+	st := State{Title: info.Title, Head: info.HeadSHA, Mergeable: info.Mergeable}
 	if info.HeadSHA != pr.HeadSHA || !final(pr.CIStatus) {
 		if st.CI, err = prov.CommitCI(ctx, token, info.HeadSHA); err != nil {
 			return false, err

@@ -45,6 +45,7 @@ const (
 	ClassSandboxStart = "sandbox_start"
 	ClassTooLarge     = "workspace_too_large"
 	ClassLimit        = "limit"
+	ClassTimeout      = "timeout"
 	ClassNoChanges    = "no_changes"
 	ClassGit          = "git"
 	// ClassBranchMoved: the branch of the task got commits after the run of the agent (FTR.HMR.DEV-0004 R14).
@@ -311,11 +312,13 @@ func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.Raw
 		ref = d.Branch
 	}
 	extra := ""
+	var overlay map[string][]byte
 	if d.Type == TaskUpdatePR && ref == d.Branch {
 		extra = base // the files of the default branch, so the agent sees the conflict set
+		overlay = c.updatePRBaseFiles(ctx, p, token, base, d.Input.PRNumber)
 	}
 	upload := uuid.NewSHA1(uuid.NameSpaceURL, []byte("hammurapi:task:"+t.ID.String())).String()
-	if err := c.upload(ctx, p, token, ref, extra, upload); err != nil {
+	if err := c.upload(ctx, p, token, ref, extra, upload, overlay); err != nil {
 		var tl *tooLarge
 		if errors.As(err, &tl) {
 			return nil, c.finish(ctx, t, failed(ClassTooLarge, tl))

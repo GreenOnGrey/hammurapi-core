@@ -219,6 +219,9 @@ type Provider interface {
 	// DefaultBranch returns the default branch of the bound repository.
 	DefaultBranch(ctx context.Context, token string) (string, error)
 	GetPR(ctx context.Context, token string, number int) (*PRInfo, error)
+	// FindOpenPR finds the open PR/MR whose head is branch (FTR.HMR.DEV-0004 R12);
+	// ErrNotFound when there is none.
+	FindOpenPR(ctx context.Context, token, branch string) (*PRInfo, error)
 	UpdatePRBranch(ctx context.Context, token string, number int) error
 	RequestReview(ctx context.Context, token string, number int, reviewers []string) error
 	CommentPR(ctx context.Context, token string, number int, body string) error

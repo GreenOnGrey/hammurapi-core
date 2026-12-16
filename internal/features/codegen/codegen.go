@@ -502,6 +502,7 @@ func (s *Service) ReviewComment(ctx context.Context, pr *cycledata.PR, body, aut
 // Routes mounts the codegen endpoints.
 func (s *Service) Routes(r chi.Router) {
 	s.regenerateRoute(r)
+	s.updatePRRoute(r)
 	r.Post("/features/{key}/codegen", httpx.Handler(func(w http.ResponseWriter, r *http.Request) error {
 		p, err := httpx.MustPrincipal(r)
 		if err != nil {

@@ -68,6 +68,27 @@ func (g *GitLab) GetPR(ctx context.Context, token string, number int) (*PRInfo, 
 	return info, nil
 }
 
+// FindOpenPR finds the open merge request whose source branch is branch.
+func (g *GitLab) FindOpenPR(ctx context.Context, token, branch string) (*PRInfo, error) {
+	q := url.Values{"state": {"opened"}, "source_branch": {branch}, "per_page": {"10"}}
+	var mrs []struct {
+		IID          int    `json:"iid"`
+		WebURL       string `json:"web_url"`
+		Title        string `json:"title"`
+		SourceBranch string `json:"source_branch"`
+		SHA          string `json:"sha"`
+	}
+	if _, err := g.api.call(ctx, "find_open_mr", token, http.MethodGet, g.p("/merge_requests?"+q.Encode()), nil, &mrs); err != nil {
+		return nil, err
+	}
+	for _, mr := range mrs {
+		if mr.SourceBranch == branch {
+			return &PRInfo{Number: mr.IID, URL: mr.WebURL, Title: mr.Title, State: "open", Branch: mr.SourceBranch, HeadSHA: mr.SHA}, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
 func (g *GitLab) UpdatePRBranch(ctx context.Context, token string, number int) error {
 	_, err := g.api.call(ctx, "rebase_mr", token, http.MethodPut, g.p(fmt.Sprintf("/merge_requests/%d/rebase", number)), nil, nil)
 	return err
