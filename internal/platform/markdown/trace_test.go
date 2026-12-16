@@ -104,6 +104,11 @@ func TestParseTechServices(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
+	// an escaped pipe in a middle column does not shift the requirements column
+	doc = "## Изменения по сервисам\n\n| Сервис | Репозиторий | Что меняется | Требования |\n|---|---|---|---|\n| `nabu-core` | `o/r` | API `publish\\|unpublish` | R1–R3 |\n| `nabu-web` | `o/w` | UI | R1, R2 |\n"
+	if got := ParseTechServices(doc); !reflect.DeepEqual(got, []ServiceReqs{{"nabu-core", []string{"R1", "R2", "R3"}}, {"nabu-web", []string{"R1", "R2"}}}) {
+		t.Fatalf("escaped pipes: %+v", got)
+	}
 }
 
 func TestParseRolloutOrder(t *testing.T) {
