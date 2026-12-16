@@ -75,6 +75,10 @@ func Prompt(d *Description) string {
 			d.Input.PRNumber, d.Input.ReviewAuthor, d.Input.Comment)
 	case TaskUpdatePR:
 		b.WriteString("The branch of this PR no longer merges cleanly into the default branch, or its CI fails after other PRs of the release were merged. Fix it.\n")
+		if d.Input.PRNumber > 0 {
+			b.WriteString("The current versions of the files changed by this PR in the default branch are in .hammurapi/base/ (same relative paths). " +
+				"Merge their changes into the working copy: keep what this feature adds, take the changes of the default branch, and do not edit .hammurapi/.\n")
+		}
 	}
 	if d.Input.Comment != "" && d.Type != TaskReview {
 		fmt.Fprintf(&b, "Comment of the expert:\n<<<\n%s\n>>>\n", d.Input.Comment)

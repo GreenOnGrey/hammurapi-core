@@ -149,6 +149,31 @@ func (g *GitHub) GetPR(ctx context.Context, token string, number int) (*PRInfo, 
 	return info, nil
 }
 
+// FindOpenPR finds the open pull request whose head is branch. GitHub's
+// `head` filter takes owner:branch; the exact ref is checked once more.
+func (g *GitHub) FindOpenPR(ctx context.Context, token, branch string) (*PRInfo, error) {
+	owner, _, _ := strings.Cut(g.repo, "/")
+	q := url.Values{"state": {"open"}, "head": {owner + ":" + branch}, "per_page": {"10"}}
+	var prs []struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+		Title   string `json:"title"`
+		Head    struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if _, err := g.api.call(ctx, "find_open_pr", token, http.MethodGet, g.r("/pulls?"+q.Encode()), nil, &prs); err != nil {
+		return nil, err
+	}
+	for _, pr := range prs {
+		if pr.Head.Ref == branch {
+			return &PRInfo{Number: pr.Number, URL: pr.HTMLURL, Title: pr.Title, State: "open", Branch: pr.Head.Ref, HeadSHA: pr.Head.SHA}, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
 func (g *GitHub) UpdatePRBranch(ctx context.Context, token string, number int) error {
 	_, err := g.api.call(ctx, "update_branch", token, http.MethodPut, g.r(fmt.Sprintf("/pulls/%d/update-branch", number)), map[string]any{}, nil)
 	return err

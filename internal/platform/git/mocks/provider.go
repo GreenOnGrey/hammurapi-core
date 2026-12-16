@@ -306,6 +306,21 @@ func (mr *MockProviderMockRecorder) Exchange(ctx, code, redirectURL any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Exchange", reflect.TypeOf((*MockProvider)(nil).Exchange), ctx, code, redirectURL)
 }
 
+// FindOpenPR mocks base method.
+func (m *MockProvider) FindOpenPR(ctx context.Context, token, branch string) (*git.PRInfo, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindOpenPR", ctx, token, branch)
+	ret0, _ := ret[0].(*git.PRInfo)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindOpenPR indicates an expected call of FindOpenPR.
+func (mr *MockProviderMockRecorder) FindOpenPR(ctx, token, branch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindOpenPR", reflect.TypeOf((*MockProvider)(nil).FindOpenPR), ctx, token, branch)
+}
+
 // ForRepo mocks base method.
 func (m *MockProvider) ForRepo(repo string) git.Provider {
 	m.ctrl.T.Helper()

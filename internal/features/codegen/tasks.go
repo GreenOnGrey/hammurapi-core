@@ -238,7 +238,7 @@ func (m TaskMachine) Step(ctx context.Context, tx pgx.Tx, run *workflows.Run, ev
 				// RUN-03: CODE_TIMEOUT exceeded.
 				res, err := m.finish(ctx, tx, run, t, "failed", "the task exceeded CODE_TIMEOUT")
 				if err == nil {
-					_, _ = tx.Exec(ctx, `UPDATE agent_tasks SET error_class = 'limit' WHERE id = $1`, t.ID)
+					_, _ = tx.Exec(ctx, `UPDATE agent_tasks SET error_class = 'timeout' WHERE id = $1`, t.ID)
 					res.Effects = []workflows.Effect{{Type: EffectStop, Payload: map[string]any{"taskId": t.ID, "reason": "timeout"}}}
 				}
 				return res, err

@@ -24,6 +24,7 @@ const (
 	KindDone    = "done"
 	KindStep    = "step"
 	KindExpired = "expired"
+	KindStatus  = "status"
 )
 
 // Entry is one entry of the log.
@@ -111,6 +112,11 @@ func (a *assembler) add(ev nabu.RunEvent) []Out {
 	}
 	id := strconv.Itoa(ev.Seq)
 	switch ev.Type {
+	case "started":
+		if !a.live {
+			return nil
+		}
+		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "status", Kind: KindStatus, At: a.at(), Status: "started"}})
 	case "text_delta":
 		var d struct {
 			Delta string `json:"delta"`

@@ -92,11 +92,12 @@ func TestRunLog(t *testing.T) {
 			VALUES ('implement', $1, $2, $3, gen_random_uuid(), '{}', $4, $5, $6)`, status, f, svc, run, started, result)
 		must(t, err)
 	}
-	codeRun, oldRun, writerRun, otherRun, liveRun := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	codeRun, oldRun, writerRun, otherRun, liveRun, queuedRun := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	task(feature, codeRun, "failed", time.Now().Add(-time.Hour),
 		`{"steps":[{"step":"branch","status":"ok","detail":"created b","at":"2026-11-11T07:34:20Z"},{"step":"commit","status":"failed","detail":"commit to b: create the tree: git provider: not found (HTTP 404)","at":"2026-11-11T07:34:28Z"}]}`)
 	task(feature, oldRun, "failed", time.Now().AddDate(0, 0, -40), `{}`)
 	task(feature, liveRun, "running", time.Now(), `{}`)
+	task(feature, queuedRun, "queued", time.Now(), `{}`)
 	task(other, otherRun, "succeeded", time.Now(), `{}`)
 	_, err = db.Exec(ctx, `INSERT INTO agent_usage (context, scenario, feature_id, nabu_run_id, areas, tokens_in, tokens_out)
 		VALUES ('gate', 'gate_generation', $1, $2, '{tech,qa}', 1, 1)`, feature, writerRun)
@@ -116,9 +117,10 @@ func TestRunLog(t *testing.T) {
 			{Seq: 2, Type: "tool_call", Data: json.RawMessage(`{"id":"g","name":"mcp__hammurapi__submit_gate","args":{"area":"qa"}}`)},
 			{Seq: 3, Type: "completed", Data: json.RawMessage(`{"status":"succeeded"}`)},
 		},
-		liveRun.String():  {{Seq: 1, Type: "text_delta", Data: json.RawMessage(`{"delta":"идёт"}`)}},
-		otherRun.String(): {{Seq: 1, Type: "completed", Data: json.RawMessage(`{}`)}},
-	}, hold: map[string]chan struct{}{liveRun.String(): make(chan struct{})}, broken: map[string]bool{writerRun.String(): true}}
+		liveRun.String():   {{Seq: 1, Type: "text_delta", Data: json.RawMessage(`{"delta":"идёт"}`)}},
+		queuedRun.String(): {{Seq: 1, Type: "started", Data: json.RawMessage(`{}`)}},
+		otherRun.String():  {{Seq: 1, Type: "completed", Data: json.RawMessage(`{}`)}},
+	}, hold: map[string]chan struct{}{liveRun.String(): make(chan struct{}), queuedRun.String(): make(chan struct{})}, broken: map[string]bool{writerRun.String(): true}}
 
 	svcLog := &runlog.Service{Pool: db, Nabu: events, Config: runlog.Config{PerUser: 1}, Flush: 20 * time.Millisecond, StepsWait: time.Second}
 	r := chi.NewRouter()
@@ -223,10 +225,20 @@ func TestRunLog(t *testing.T) {
 	if len(evs) != 1 || entry(evs[0]).Kind != runlog.KindExpired {
 		t.Fatalf("LOG-10 %+v", evs)
 	}
-	// LOG-09 (live), LOG-11: a live run sends its text at the flush; a second stream of the user is refused
-	resp, done = open(expert, liveRun, "")
+	// a queued run tells its state at once, before Nabu emits an event
+	resp, done = open(expert, queuedRun, "")
 	first := read(resp, func(sseEvent) bool { return true })
-	if len(first) != 1 || entry(first[0]).Text != "идёт" || entry(first[0]).At == "" {
+	if len(first) != 1 || entry(first[0]).Kind != runlog.KindStatus || entry(first[0]).Status != "queued" {
+		t.Fatalf("queued run %+v", first)
+	}
+	close(events.hold[queuedRun.String()])
+	done()
+
+	// LOG-09 (live), LOG-11: a live run sends its state and its text at the flush; a second stream of the user is refused
+	resp, done = open(expert, liveRun, "")
+	first = read(resp, func(e sseEvent) bool { return entry(e).Kind == runlog.KindMessage })
+	if len(first) != 2 || entry(first[0]).Kind != runlog.KindStatus || entry(first[0]).Status != "started" ||
+		entry(first[1]).Text != "идёт" || entry(first[1]).At == "" {
 		t.Fatalf("LOG-09 live %+v", first)
 	}
 	if resp2, done2 := open(expert, codeRun, ""); resp2.StatusCode != 429 {

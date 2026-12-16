@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"strings"
 
 	"github.com/GreenOnGrey/hammurapi-core/internal/platform/git"
@@ -23,9 +24,10 @@ func (e *tooLarge) Error() string {
 	return fmt.Sprintf("the working copy has more than %d files (%d at least)", MaxCopyFiles, e.files)
 }
 
-// upload streams the working copy of ref (plus the files of extra it lacks)
-// to Nabu: a tar.gz without the top directory and without .git.
-func (c *Code) upload(ctx context.Context, p git.Provider, token, ref, extra, id string) error {
+// upload streams the working copy of ref (plus the files of extra it lacks
+// and the overlay files) to Nabu: a tar.gz without the top directory and
+// without .git.
+func (c *Code) upload(ctx context.Context, p git.Provider, token, ref, extra, id string, overlay map[string][]byte) error {
 	pr, pw := io.Pipe()
 	go func() {
 		gz := gzip.NewWriter(pw)
@@ -34,6 +36,23 @@ func (c *Code) upload(ctx context.Context, p git.Provider, token, ref, extra, id
 		err := c.copyRef(ctx, p, token, ref, tw, seen)
 		if err == nil && extra != "" {
 			err = c.copyRef(ctx, p, token, extra, tw, seen)
+		}
+		if err == nil && len(overlay) > 0 {
+			keys := make([]string, 0, len(overlay))
+			for name := range overlay {
+				keys = append(keys, name)
+			}
+			sort.Strings(keys)
+			for _, name := range keys {
+				body := overlay[name]
+				if seen[name] {
+					continue
+				}
+				err = put(tw, seen, &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}, bytes.NewReader(body))
+				if err != nil {
+					break
+				}
+			}
 		}
 		if err == nil {
 			err = tw.Close()
@@ -46,6 +65,32 @@ func (c *Code) upload(ctx context.Context, p git.Provider, token, ref, extra, id
 	_, err := c.Nabu.UploadFiles(ctx, id, pr)
 	_ = pr.CloseWithError(err)
 	return err
+}
+
+// updatePRBaseFiles reads the files changed by the PR as they are in the
+// default branch, under .hammurapi/base/, so the agent sees what the branch
+// conflicts with when update_pr resolves it.
+func (c *Code) updatePRBaseFiles(ctx context.Context, p git.Provider, token, base string, number int) map[string][]byte {
+	if number <= 0 {
+		return nil
+	}
+	files, err := p.PRChangedFiles(ctx, token, number)
+	if err != nil {
+		slog.WarnContext(ctx, "files of the PR for update_pr", "pr", number, "err", err)
+		return nil
+	}
+	out := map[string][]byte{}
+	for _, f := range files {
+		if f.Path == "" {
+			continue
+		}
+		file, err := p.GetFile(ctx, token, base, f.Path)
+		if err != nil {
+			continue // deleted in the default branch or unreadable: not a base copy
+		}
+		out[".hammurapi/base/"+f.Path] = file.Content
+	}
+	return out
 }
 
 // copyRef writes the files of ref not yet seen: the archive of the provider

@@ -101,6 +101,7 @@ func (s *Service) release(user uuid.UUID) {
 type run struct {
 	task     *uuid.UUID
 	started  time.Time
+	status   string
 	finished bool
 }
 
@@ -112,7 +113,7 @@ func (s *Service) findRun(ctx context.Context, featureID, runID uuid.UUID) (*run
 	err := s.Pool.QueryRow(ctx, `SELECT id, COALESCE(started_at, created_at), status::text FROM agent_tasks
 		WHERE feature_id = $1 AND nabu_run_id = $2 ORDER BY created_at DESC LIMIT 1`, featureID, runID).Scan(&task, &r.started, &status)
 	if err == nil {
-		r.task, r.finished = &task, status != "queued" && status != "running"
+		r.task, r.status, r.finished = &task, status, status != "queued" && status != "running"
 		return r, nil
 	}
 	if !postgres.IsNoRows(err) {
@@ -221,6 +222,7 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) error {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	fl.Flush()
 
 	var wmu sync.Mutex
 	write := func(event, id string, v any) {
@@ -252,6 +254,15 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) error {
 		expired()
 		return nil
 	}
+	if !rn.finished {
+		// The browser gets a state at once, even while Nabu has not emitted a
+		// single event of the run yet (the run may still be queued).
+		status := "started"
+		if rn.status == "queued" {
+			status = "queued"
+		}
+		write("entry", "", Entry{ID: "status", Kind: KindStatus, At: s.now().UTC().Format(time.RFC3339), Status: status})
+	}
 
 	a := &assembler{live: !rn.finished, now: s.now, lastSeq: after}
 	events := make(chan nabu.RunEvent, 64)
@@ -274,6 +285,7 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) error {
 	}()
 	tick := time.NewTicker(s.Flush)
 	defer tick.Stop()
+	lastPing := time.Now()
 	got := 0
 	for done := false; !done; {
 		select {
@@ -287,6 +299,13 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) error {
 			write("reconnect", "", map[string]any{})
 		case <-tick.C:
 			send(a.flush())
+			if time.Since(lastPing) >= 15*time.Second {
+				wmu.Lock()
+				fmt.Fprint(w, ": ping\n\n")
+				fl.Flush()
+				wmu.Unlock()
+				lastPing = time.Now()
+			}
 		case err := <-errc:
 			// drain what came before the end of the stream
 			for len(events) > 0 {

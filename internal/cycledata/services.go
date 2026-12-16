@@ -301,7 +301,7 @@ func (d *DB) TestCases(ctx context.Context, featureID uuid.UUID) ([]TestCase, er
 // ─── Pull requests ───────────────────────────────────────────────────
 
 const prCols = `p.id, p.repo, p.number, p.url, p.title, p.branch, p.kind::text, p.feature_id, p.service_id, s.key, p.by_agent, p.state::text,
-	p.review::text, p.head_sha, p.ci_status, p.merge_sha, p.merged_by, p.merged_at, p.reverts_pr_id, p.created_at,
+	p.review::text, p.mergeable, p.head_sha, p.ci_status, p.merge_sha, p.merged_by, p.merged_at, p.reverts_pr_id, p.created_at,
 	COALESCE((SELECT array_agg(req_id ORDER BY req_id) FROM pr_requirements WHERE pr_id = p.id), '{}')`
 
 const prFrom = ` FROM pull_requests p LEFT JOIN services s ON s.id = p.service_id`
@@ -309,7 +309,7 @@ const prFrom = ` FROM pull_requests p LEFT JOIN services s ON s.id = p.service_i
 func scanPR(row interface{ Scan(...any) error }) (*PR, error) {
 	var p PR
 	err := row.Scan(&p.ID, &p.Repo, &p.Number, &p.URL, &p.Title, &p.Branch, &p.Kind, &p.FeatureID, &p.ServiceID, &p.Service, &p.ByAgent,
-		&p.State, &p.Review, &p.HeadSHA, &p.CIStatus, &p.MergeSHA, &p.MergedBy, &p.MergedAt, &p.RevertsPRID, &p.CreatedAt, &p.ReqIDs)
+		&p.State, &p.Review, &p.Mergeable, &p.HeadSHA, &p.CIStatus, &p.MergeSHA, &p.MergedBy, &p.MergedAt, &p.RevertsPRID, &p.CreatedAt, &p.ReqIDs)
 	return &p, err
 }
 
@@ -394,6 +394,12 @@ func (d *DB) SetPRHead(ctx context.Context, id uuid.UUID, sha string) error {
 // SetPRTitle keeps the title of the PR as the provider has it (FTR.HMR.DEV-0004 R2).
 func (d *DB) SetPRTitle(ctx context.Context, id uuid.UUID, title string) error {
 	_, err := d.q.Exec(ctx, `UPDATE pull_requests SET title = $2 WHERE id = $1`, id, title)
+	return err
+}
+
+// SetPRMergeable stores whether the branch merges cleanly into the default branch.
+func (d *DB) SetPRMergeable(ctx context.Context, id uuid.UUID, mergeable bool) error {
+	_, err := d.q.Exec(ctx, `UPDATE pull_requests SET mergeable = $2 WHERE id = $1`, id, mergeable)
 	return err
 }
 

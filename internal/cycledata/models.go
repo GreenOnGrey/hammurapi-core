@@ -196,8 +196,9 @@ type PR struct {
 	ServiceID   *uuid.UUID `json:"-"`
 	Service     *string    `json:"service"`
 	ByAgent     bool       `json:"byAgent"`
-	State       string     `json:"state"`  // open | merged | closed
-	Review      string     `json:"review"` // none | required | changes_requested | approved | not_required
+	State       string     `json:"state"`     // open | merged | closed
+	Review      string     `json:"review"`    // none | required | changes_requested | approved | not_required
+	Mergeable   *bool      `json:"mergeable"` // nil — not known yet
 	HeadSHA     string     `json:"headSha"`
 	CIStatus    *string    `json:"ciStatus"`
 	MergeSHA    *string    `json:"mergeSha"`

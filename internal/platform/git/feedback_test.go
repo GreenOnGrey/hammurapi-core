@@ -108,6 +108,40 @@ func TestGitLabPRFeedback(t *testing.T) {
 	}
 }
 
+// PRT-04: find the open PR of the branch on GitHub and GitLab.
+func TestFindOpenPR(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/repos/o/r/pulls"):
+			if r.URL.Query().Get("state") != "open" || r.URL.Query().Get("head") != "o:hammurapi/FTR.1/core" {
+				t.Fatalf("github query %q", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"number": 21, "html_url": "http://pr/21", "title": "Other", "head": map[string]any{"ref": "other", "sha": "s1"}},
+				{"number": 22, "html_url": "http://pr/22", "title": "Core", "head": map[string]any{"ref": "hammurapi/FTR.1/core", "sha": "s2"}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/merge_requests"):
+			if r.URL.Query().Get("state") != "opened" || r.URL.Query().Get("source_branch") != "hammurapi/FTR.1/core" {
+				t.Fatalf("gitlab query %q", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"iid": 22, "web_url": "http://mr/22", "title": "Core", "source_branch": "hammurapi/FTR.1/core", "sha": "s2"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	gh, err := NewGitHub(srv.URL, srv.URL, "o/r", "", "").FindOpenPR(context.Background(), "tok", "hammurapi/FTR.1/core")
+	if err != nil || gh.Number != 22 || gh.URL != "http://pr/22" || gh.HeadSHA != "s2" {
+		t.Fatalf("github %+v %v", gh, err)
+	}
+	gl, err := NewGitLab(srv.URL, srv.URL, "g/r", "", "").FindOpenPR(context.Background(), "tok", "hammurapi/FTR.1/core")
+	if err != nil || gl.Number != 22 || gl.URL != "http://mr/22" || gl.HeadSHA != "s2" {
+		t.Fatalf("gitlab %+v %v", gl, err)
+	}
+}
+
 func TestClip(t *testing.T) {
 	if got := clip("привет мир", 7); got != "при …" {
 		t.Fatalf("%q", got)
