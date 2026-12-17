@@ -57,6 +57,13 @@ type TaskInput struct {
 	// comments and the failed checks of its PR (FTR.HMR.DEV-0004 R18, R19).
 	Regenerate bool            `json:"regenerate,omitempty"`
 	Feedback   *git.PRFeedback `json:"feedback,omitempty"`
+	// Snapshot of the three trees of update_pr, captured by code.start
+	// (FTR.HMR.CMN-0007 R10, tech decision 33): code.apply commits the merge
+	// against the same trees the agent worked with.
+	BaseBranch   string `json:"baseBranch,omitempty"`
+	BaseSHA      string `json:"baseSha,omitempty"`
+	BranchSHA    string `json:"branchSha,omitempty"`
+	MergeBaseSHA string `json:"mergeBaseSha,omitempty"`
 }
 
 // ReasonOf is the reason of the run of a code task in the cost of the feature (FTR.HMR.DEV-0004 arch §4.1).

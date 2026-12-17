@@ -174,6 +174,21 @@ func (mr *MockProviderMockRecorder) CommitCI(ctx, token, sha any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CommitCI", reflect.TypeOf((*MockProvider)(nil).CommitCI), ctx, token, sha)
 }
 
+// CommitMerge mocks base method.
+func (m *MockProvider) CommitMerge(ctx context.Context, token, branch, message string, changes []git.FileChange, parent string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CommitMerge", ctx, token, branch, message, changes, parent)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CommitMerge indicates an expected call of CommitMerge.
+func (mr *MockProviderMockRecorder) CommitMerge(ctx, token, branch, message, changes, parent any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CommitMerge", reflect.TypeOf((*MockProvider)(nil).CommitMerge), ctx, token, branch, message, changes, parent)
+}
+
 // CommitParents mocks base method.
 func (m *MockProvider) CommitParents(ctx context.Context, token, sha string) ([]string, error) {
 	m.ctrl.T.Helper()
@@ -423,6 +438,21 @@ func (m *MockProvider) ListFiles(ctx context.Context, token, ref, dir string) ([
 func (mr *MockProviderMockRecorder) ListFiles(ctx, token, ref, dir any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFiles", reflect.TypeOf((*MockProvider)(nil).ListFiles), ctx, token, ref, dir)
+}
+
+// MergeBase mocks base method.
+func (m *MockProvider) MergeBase(ctx context.Context, token, refA, refB string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MergeBase", ctx, token, refA, refB)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// MergeBase indicates an expected call of MergeBase.
+func (mr *MockProviderMockRecorder) MergeBase(ctx, token, refA, refB any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MergeBase", reflect.TypeOf((*MockProvider)(nil).MergeBase), ctx, token, refA, refB)
 }
 
 // MergePR mocks base method.

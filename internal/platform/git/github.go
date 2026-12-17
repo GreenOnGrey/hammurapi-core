@@ -330,6 +330,70 @@ func (g *GitHub) Commit(ctx context.Context, token, branch, message string, chan
 	return commit.SHA, nil
 }
 
+// CommitMerge creates a merge commit whose first parent is the head of branch
+// and whose second parent is the default branch head. changes are relative to
+// the tree of parent, so the resulting tree contains the resolved merge.
+func (g *GitHub) CommitMerge(ctx context.Context, token, branch, message string, changes []FileChange, parent string) (string, error) {
+	head, err := g.BranchHead(ctx, token, branch)
+	if err != nil {
+		return "", fmt.Errorf("read the head of the branch: %w", err)
+	}
+	var base struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if _, err := g.api.call(ctx, "get_parent_commit", token, http.MethodGet, g.r("/git/commits/"+url.PathEscape(parent)), nil, &base); err != nil {
+		return "", fmt.Errorf("read the parent commit: %w", err)
+	}
+	type entry struct {
+		Path string  `json:"path"`
+		Mode string  `json:"mode"`
+		Type string  `json:"type"`
+		SHA  *string `json:"sha"`
+	}
+	entries := make([]entry, 0, len(changes))
+	for _, ch := range changes {
+		if ch.Delete {
+			entries = append(entries, entry{Path: ch.Path, Mode: "100644", Type: "blob", SHA: nil})
+			continue
+		}
+		var blob struct {
+			SHA string `json:"sha"`
+		}
+		if _, err := g.api.call(ctx, "create_blob", token, http.MethodPost, g.r("/git/blobs"),
+			map[string]string{"content": base64.StdEncoding.EncodeToString(ch.Content), "encoding": "base64"}, &blob); err != nil {
+			return "", fmt.Errorf("create the blob of %s: %w", ch.Path, err)
+		}
+		sha := blob.SHA
+		entries = append(entries, entry{Path: ch.Path, Mode: "100644", Type: "blob", SHA: &sha})
+	}
+	var tree struct {
+		SHA string `json:"sha"`
+	}
+	if _, err := g.api.call(ctx, "create_merge_tree", token, http.MethodPost, g.r("/git/trees"),
+		map[string]any{"base_tree": base.Tree.SHA, "tree": entries}, &tree); err != nil {
+		return "", fmt.Errorf("create the tree: %w", err)
+	}
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if _, err := g.api.call(ctx, "create_merge_commit", token, http.MethodPost, g.r("/git/commits"),
+		map[string]any{"message": message, "tree": tree.SHA, "parents": []string{head, parent}}, &commit); err != nil {
+		return "", fmt.Errorf("create the commit: %w", err)
+	}
+	_, err = g.api.call(ctx, "update_merge_ref", token, http.MethodPatch, g.r("/git/refs/heads/"+pathEscapeSegments(branch)),
+		map[string]any{"sha": commit.SHA, "force": false}, nil)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == 422 {
+		return "", ErrConflict
+	}
+	if err != nil {
+		return "", fmt.Errorf("move the branch: %w", err)
+	}
+	return commit.SHA, nil
+}
+
 func (g *GitHub) LatestCommit(ctx context.Context, token, ref, path string) (string, error) {
 	var commits []struct {
 		SHA string `json:"sha"`

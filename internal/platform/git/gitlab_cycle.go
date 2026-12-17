@@ -164,18 +164,28 @@ func (g *GitLab) CommitParents(ctx context.Context, token, sha string) ([]string
 }
 
 func (g *GitLab) IsAncestor(ctx context.Context, token, ancestor, descendant string) (bool, error) {
-	var mb struct {
-		ID string `json:"id"`
-	}
-	q := url.Values{"refs[]": {ancestor, descendant}}
-	_, err := g.api.call(ctx, "merge_base", token, http.MethodGet, g.p("/repository/merge_base?"+q.Encode()), nil, &mb)
+	id, err := g.MergeBase(ctx, token, ancestor, descendant)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return mb.ID == ancestor, nil
+	return id == ancestor, nil
+}
+
+func (g *GitLab) MergeBase(ctx context.Context, token, refA, refB string) (string, error) {
+	var mb struct {
+		ID string `json:"id"`
+	}
+	q := url.Values{"refs[]": {refA, refB}}
+	if _, err := g.api.call(ctx, "merge_base", token, http.MethodGet, g.p("/repository/merge_base?"+q.Encode()), nil, &mb); err != nil {
+		return "", err
+	}
+	if mb.ID == "" {
+		return "", ErrNotFound
+	}
+	return mb.ID, nil
 }
 
 func (g *GitLab) GroupMembers(ctx context.Context, token, group string) ([]string, error) {

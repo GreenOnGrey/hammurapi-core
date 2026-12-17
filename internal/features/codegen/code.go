@@ -52,7 +52,9 @@ const (
 	ClassGit          = "git"
 	// ClassBranchMoved: the branch of the task got commits after the run of the agent (FTR.HMR.DEV-0004 R14).
 	ClassBranchMoved = "branch_moved"
-	ClassUnbound     = "unbound"
+	// ClassConflict: the agent did not resolve the conflicts of update_pr (FTR.HMR.CMN-0007 R10).
+	ClassConflict = "conflict"
+	ClassUnbound  = "unbound"
 )
 
 // Description is everything a code task needs.
@@ -79,6 +81,11 @@ type Description struct {
 	Contracts map[string]string `json:"contracts,omitempty"`
 	Input     TaskInput         `json:"input"`
 	Release   string            `json:"release,omitempty"`
+	// Default branch name and conflicted files of update_pr for the prompt.
+	DefaultBranch string   `json:"defaultBranch,omitempty"`
+	ConflictFiles []string `json:"conflictFiles,omitempty"`
+	// MergeParentSHA: commit as a merge with this default branch head (update_pr).
+	MergeParentSHA string `json:"-"`
 }
 
 // contractMaxBytes bounds a contract in the prompt of a code task: the default limit of the preview of files.
@@ -286,6 +293,17 @@ func (c *Code) repo(ctx context.Context, d *Description) (git.Provider, string, 
 	return p, tok, err
 }
 
+// saveTaskInput stores the internal snapshot fields of update_pr in the task
+// input, so code.apply commits against the same trees the agent worked with.
+func (c *Code) saveTaskInput(ctx context.Context, id uuid.UUID, in TaskInput) error {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	_, err = c.Pool.Exec(ctx, `UPDATE agent_tasks SET input = $2 WHERE id = $1`, id, raw)
+	return err
+}
+
 // Start implements code.start: the task without an agent is done here, the
 // one with an agent gets its working copy into Nabu and a run.
 func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.RawMessage) ([]workflows.NewEvent, error) {
@@ -328,6 +346,7 @@ func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.Raw
 	if err != nil {
 		return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("default branch: %w", err)))
 	}
+	d.DefaultBranch = base
 	// R10: tasks without an agent
 	switch d.Type {
 	case TaskRevert:
@@ -352,29 +371,70 @@ func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.Raw
 		return nil, c.finish(ctx, t, failed(ClassUnbound, fmt.Errorf("the scenario %s is not bound to an agent of Nabu", ScenarioOf(t.Type))))
 	}
 	ref := base
+	branchSHA := ""
 	if h, err := p.BranchHead(ctx, token, d.Branch); err == nil && h != "" {
 		ref = d.Branch
+		branchSHA = h
 	}
-	extra := ""
 	overlay := specOverlay(d)
 	if d.Type != TaskUpdatePR {
 		if prev := c.previousNote(ctx, p, token, t, d); prev != "" {
 			overlay[previousFile] = []byte(prev)
 		}
 	}
+	skip := map[string]bool{}
 	if d.Type == TaskUpdatePR && ref == d.Branch {
-		extra = base // the files of the default branch, so the agent sees the conflict set
-		for name, body := range c.updatePRBaseFiles(ctx, p, token, base, d.Input.PRNumber) {
-			if _, seen := overlay[name]; !seen {
-				overlay[name] = body
+		if baseSHA, err := p.BranchHead(ctx, token, base); err == nil {
+			if ok, err := p.IsAncestor(ctx, token, baseSHA, branchSHA); err == nil && ok {
+				pr, err := p.GetPR(ctx, token, d.Input.PRNumber)
+				if err != nil {
+					return nil, c.finish(ctx, t, failed(ClassGit, err))
+				}
+				return nil, c.finish(ctx, t, Result{Status: "succeeded", PRNumber: pr.Number, PRURL: pr.URL, Branch: pr.Branch, HeadSHA: pr.HeadSHA,
+					Summary: "The PR already contains the default branch"})
 			}
 		}
+		merged, err := c.mergeUpdatePRBranch(ctx, p, token, base, d.Branch, branchSHA)
+		if err != nil {
+			return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("merge the default branch: %w", err)))
+		}
+		if len(merged.Conflicts) == 0 {
+			// The provider API refused the update, but the three-way merge is
+			// clean: record the merge commit directly.
+			changes, err := diffSnapshots(ctx, newBlobSource(p, token), merged.Base, merged.Merged)
+			if err != nil {
+				return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("merged working copy: %w", err)))
+			}
+			if len(changes) == 0 {
+				pr, err := p.GetPR(ctx, token, d.Input.PRNumber)
+				if err != nil {
+					return nil, c.finish(ctx, t, failed(ClassGit, err))
+				}
+				return nil, c.finish(ctx, t, Result{Status: "succeeded", PRNumber: pr.Number, PRURL: pr.URL, Branch: pr.Branch, HeadSHA: pr.HeadSHA,
+					Summary: "The PR already contains the default branch"})
+			}
+			d.MergeParentSHA = merged.BaseSHA
+			res := commit(ctx, p, token, d, Result{Summary: "Updated the PR with the default branch"}, changes, "Updated the PR with the default branch")
+			return nil, c.finish(ctx, t, res)
+		}
+		d.Input.BaseBranch, d.Input.BaseSHA, d.Input.BranchSHA, d.Input.MergeBaseSHA =
+			base, merged.BaseSHA, merged.BranchSHA, merged.MergeBaseSHA
+		if err := c.saveTaskInput(ctx, t.ID, d.Input); err != nil {
+			return nil, err
+		}
+		d.ConflictFiles = merged.Conflicts
+		overrides, omit := merged.workingCopy()
+		for name, body := range overrides {
+			overlay[name] = body
+		}
+		skip = omit
+		ref = base // the merged working copy starts from the default branch tree
 	}
 	if len(overlay) == 0 {
 		overlay = nil
 	}
 	upload := uuid.NewSHA1(uuid.NameSpaceURL, []byte("hammurapi:task:"+t.ID.String())).String()
-	if err := c.upload(ctx, p, token, ref, extra, upload, overlay); err != nil {
+	if err := c.upload(ctx, p, token, ref, skip, upload, overlay); err != nil {
 		var tl *tooLarge
 		if errors.As(err, &tl) {
 			return nil, c.finish(ctx, t, failed(ClassTooLarge, tl))
@@ -561,6 +621,17 @@ func (c *Code) Apply(ctx context.Context, run workflows.RunRef, payload json.Raw
 	res.Check, res.Stalled = checkOf(f, d), f.StopReason == StopStalled
 	if res.Stalled {
 		res.Warnings = append(res.Warnings, warningStalled)
+	}
+	if d.Type == TaskUpdatePR && d.Input.MergeBaseSHA != "" {
+		final, err := updatePRFinalChanges(ctx, p, token, d, changes)
+		if err != nil {
+			var uf *updatePRFailure
+			if errors.As(err, &uf) {
+				return nil, c.finish(ctx, t, withErr(res, uf.class, uf.err))
+			}
+			return nil, c.finish(ctx, t, withErr(res, ClassGit, err))
+		}
+		changes = final
 	}
 	return nil, c.finish(ctx, t, commit(ctx, p, token, d, res, changes, f.Summary))
 }
@@ -793,6 +864,20 @@ func (c *Code) retryCommit(ctx context.Context, t *cycledata.Task) error {
 	p, token, err := c.repo(ctx, d)
 	if err != nil {
 		return err
+	}
+	if d.Type == TaskUpdatePR && d.Input.MergeBaseSHA != "" {
+		final, err := updatePRFinalChanges(ctx, p, token, d, changes)
+		if err != nil {
+			res := prev
+			res.Status, res.ErrorClass, res.Error, res.noUsage = "failed", ClassGit, err.Error(), true
+			var uf *updatePRFailure
+			if errors.As(err, &uf) {
+				res.ErrorClass = uf.class
+			}
+			metrics.CodeRetryCommits.WithLabelValues("failed").Inc()
+			return c.finish(ctx, t, res)
+		}
+		changes = final
 	}
 	out := retrySteps(ctx, p, token, d, prev, changes)
 	result := out.ErrorClass

@@ -135,7 +135,7 @@ func ReadChanges(r io.Reader) ([]git.FileChange, string, []string, error) {
 			continue
 		}
 		if p == ".hammurapi" || strings.HasPrefix(p, ".hammurapi/") {
-			continue // the base files of update_pr, the specification files and previous.md are for reading, not a change of the work
+			continue // the specification files and previous.md are for reading, not a change of the work
 		}
 		if p == PlanFile {
 			plan = string(files[p])
@@ -228,7 +228,12 @@ func commit(ctx context.Context, p git.Provider, token string, d *Description, r
 	}
 	msg := git.Trailers{Feature: d.Feature, Req: res.Requirements, Agent: true, Initiator: d.Initiator, Task: d.ID.String(), Release: d.Release}.
 		Message(commitSubject(d))
-	sha, err := p.Commit(ctx, token, d.Branch, msg, changes)
+	var sha string
+	if d.MergeParentSHA != "" {
+		sha, err = p.CommitMerge(ctx, token, d.Branch, msg, changes, d.MergeParentSHA)
+	} else {
+		sha, err = p.Commit(ctx, token, d.Branch, msg, changes)
+	}
 	// FTR.HMR.DEV-0004 R3: a branch the provider has just created may not be
 	// readable yet; a 404 then is a lag of the provider, not a missing branch.
 	for i := 0; created && errors.Is(err, git.ErrNotFound) && i < len(newBranchRetries); i++ {

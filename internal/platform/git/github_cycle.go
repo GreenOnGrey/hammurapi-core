@@ -249,6 +249,22 @@ func (g *GitHub) IsAncestor(ctx context.Context, token, ancestor, descendant str
 	return cmp.Status == "ahead" || cmp.Status == "identical", nil
 }
 
+func (g *GitHub) MergeBase(ctx context.Context, token, refA, refB string) (string, error) {
+	var cmp struct {
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	_, err := g.api.call(ctx, "merge_base", token, http.MethodGet, g.r("/compare/"+url.PathEscape(refA)+"..."+url.PathEscape(refB)), nil, &cmp)
+	if err != nil {
+		return "", err
+	}
+	if cmp.MergeBase.SHA == "" {
+		return "", ErrNotFound
+	}
+	return cmp.MergeBase.SHA, nil
+}
+
 // GroupMembers resolves a team: "team" (in the repository owner's org) or "org/team".
 func (g *GitHub) GroupMembers(ctx context.Context, token, group string) ([]string, error) {
 	org, slug, ok := strings.Cut(group, "/")

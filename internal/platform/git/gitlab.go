@@ -226,6 +226,44 @@ func (g *GitLab) Commit(ctx context.Context, token, branch, message string, chan
 	return c.ID, nil
 }
 
+// CommitMerge replaces the branch with a commit based on parent (the default
+// branch head) that carries the resolved tree. GitLab's commits API has no
+// multi-parent commits, so the branch loses its old history; the PR becomes
+// mergeable because the default branch is its parent.
+func (g *GitLab) CommitMerge(ctx context.Context, token, branch, message string, changes []FileChange, parent string) (string, error) {
+	actions := make([]map[string]string, 0, len(changes))
+	for _, ch := range changes {
+		if ch.Delete {
+			actions = append(actions, map[string]string{"action": "delete", "file_path": ch.Path})
+			continue
+		}
+		exists, err := g.fileExists(ctx, token, parent, ch.Path)
+		if err != nil {
+			return "", err
+		}
+		action := "create"
+		if exists {
+			action = "update"
+		}
+		actions = append(actions, map[string]string{
+			"action": action, "file_path": ch.Path,
+			"content": base64.StdEncoding.EncodeToString(ch.Content), "encoding": "base64",
+		})
+	}
+	payload := map[string]any{"branch": branch, "commit_message": message, "actions": actions, "start_sha": parent, "force": true}
+	if len(actions) == 0 {
+		payload["allow_empty"] = true
+	}
+	var c struct {
+		ID string `json:"id"`
+	}
+	_, err := g.api.call(ctx, "commit_merge", token, http.MethodPost, g.p("/repository/commits"), payload, &c)
+	if err != nil {
+		return "", err
+	}
+	return c.ID, nil
+}
+
 func (g *GitLab) LatestCommit(ctx context.Context, token, ref, path string) (string, error) {
 	var commits []struct {
 		ID string `json:"id"`

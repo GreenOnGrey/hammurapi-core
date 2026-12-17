@@ -186,6 +186,11 @@ type Provider interface {
 	// Blob returns the content of a blob by its id.
 	Blob(ctx context.Context, token, sha string) ([]byte, error)
 	Commit(ctx context.Context, token, branch, message string, changes []FileChange) (string, error)
+	// CommitMerge records the resolved result of a PR update: changes are the
+	// files of the result relative to the default branch tree at parent. GitHub
+	// creates a merge commit with the branch head and parent; GitLab replaces
+	// the branch with a commit based on parent (its API has no merge commits).
+	CommitMerge(ctx context.Context, token, branch, message string, changes []FileChange, parent string) (string, error)
 	LatestCommit(ctx context.Context, token, ref, path string) (string, error)
 
 	CreatePR(ctx context.Context, token, head, base, title, body string) (*PR, error)
@@ -229,6 +234,8 @@ type Provider interface {
 	CommitParents(ctx context.Context, token, sha string) ([]string, error)
 	// IsAncestor reports whether ancestor is reachable from descendant.
 	IsAncestor(ctx context.Context, token, ancestor, descendant string) (bool, error)
+	// MergeBase returns the common ancestor of two refs.
+	MergeBase(ctx context.Context, token, refA, refB string) (string, error)
 	// GroupMembers lists logins of a provider group/team (for catalog owners).
 	GroupMembers(ctx context.Context, token, group string) ([]string, error)
 	// RunPipeline starts a CI/CD pipeline (GitHub workflow_dispatch / GitLab pipeline API).
