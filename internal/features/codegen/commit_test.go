@@ -208,3 +208,30 @@ func TestCommitFallsBackToExistingPR(t *testing.T) {
 		t.Fatalf("steps %s %+v", got, res.Steps)
 	}
 }
+
+// FTR.HMR.CMN-0007 qa CT-03: update_pr commits the resolved merge as a merge
+// commit with the default branch head as the second parent.
+func TestCommitUpdatePRUsesMergeCommit(t *testing.T) {
+	noPauses(t)
+	ctx := context.Background()
+	d := commitDescription()
+	d.Type = TaskUpdatePR
+	d.DefaultBranch = "trunk"
+	d.Input.PRNumber = 15
+	d.MergeParentSHA = "basehead"
+	changes := []git.FileChange{{Path: "a.go", Content: []byte("package a")}}
+	p := gmocks.NewMockProvider(gomock.NewController(t))
+	gomock.InOrder(
+		p.EXPECT().DefaultBranch(ctx, "tok").Return("trunk", nil),
+		p.EXPECT().BranchHead(ctx, "tok", d.Branch).Return("head", nil),
+		p.EXPECT().CommitMerge(ctx, "tok", d.Branch, gomock.Any(), changes, "basehead").Return("c9", nil),
+		p.EXPECT().GetPR(ctx, "tok", 15).Return(&git.PRInfo{Number: 15, URL: "http://pr/15", Branch: d.Branch, State: "open"}, nil),
+	)
+	res := commit(ctx, p, "tok", d, Result{Summary: "resolved"}, changes, "resolved")
+	if res.Status != "succeeded" || res.HeadSHA != "c9" || res.PRNumber != 15 || res.PRURL != "http://pr/15" {
+		t.Fatalf("result: %+v", res)
+	}
+	if got := stepsOf(res); got != "branch:ok commit:ok pr:ok" || res.Steps[2].Detail != "updated #15" {
+		t.Fatalf("steps %s %+v", got, res.Steps)
+	}
+}

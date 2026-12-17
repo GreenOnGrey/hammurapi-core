@@ -75,12 +75,32 @@ func TestCopyArchive(t *testing.T) {
 	gz := gzip.NewWriter(&out)
 	tw := tar.NewWriter(gz)
 	seen := map[string]bool{"old.go": true}
-	if err := copyArchive(bytes.NewReader(src), tw, seen); err != nil {
+	if err := copyArchive(bytes.NewReader(src), nil, tw, seen); err != nil {
 		t.Fatal(err)
 	}
 	_ = tw.Close()
 	_ = gz.Close()
 	if got := strings.Join(names(t, out.Bytes()), " "); got != "main.go cmd/ cmd/run.sh link" {
+		t.Fatalf("entries: %s", got)
+	}
+}
+
+// CT-03: files of the overlay and deleted files are skipped when copying the
+// default branch archive, so the overlay replaces them without duplicates.
+func TestCopyArchiveSkip(t *testing.T) {
+	src := tgz(t, []tar.Header{
+		{Name: "org-repo-abc123/a.go", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "org-repo-abc123/b.go", Typeflag: tar.TypeReg, Mode: 0o644},
+	}, map[string]string{"org-repo-abc123/a.go": "a", "org-repo-abc123/b.go": "b"})
+	var out bytes.Buffer
+	gz := gzip.NewWriter(&out)
+	tw := tar.NewWriter(gz)
+	if err := copyArchive(bytes.NewReader(src), map[string]bool{"a.go": true}, tw, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	if got := strings.Join(names(t, out.Bytes()), " "); got != "b.go" {
 		t.Fatalf("entries: %s", got)
 	}
 }

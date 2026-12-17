@@ -63,21 +63,25 @@ func TestPromptFixIsFocused(t *testing.T) {
 }
 
 // FTR.HMR.DEV-0004 qa PRM-03: update_pr is the smallest prompt: no documents,
-// requirements or test cases inline, only the merge and .hammurapi/base.
+// requirements or test cases inline, only the conflict files and marker rules;
+// the default branch name comes from the repository and is never assumed.
 func TestPromptUpdatePRIsMinimal(t *testing.T) {
 	d := commitDescription()
 	d.Type = TaskUpdatePR
+	d.DefaultBranch = "trunk"
+	d.ConflictFiles = []string{"locales/en.json", "web/app.ts"}
 	d.Specs = map[string]string{"tech": "TECH BODY"}
 	d.Requirements = []cycledata.Requirement{{ID: "R1", Text: "MUST"}}
 	d.TestCases = []cycledata.TestCase{{ID: "ACT-01", Title: "One"}}
 	d.Input.PRNumber = 15
 	p := Prompt(d)
-	for _, want := range []string{"update_pr", ".hammurapi/base/", "in .hammurapi/spec/."} {
+	for _, want := range []string{"update_pr", "default branch trunk", "locales/en.json", "web/app.ts",
+		"<<<<<<< ours", "||||||| base", ">>>>>>> trunk", "in .hammurapi/spec/."} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("update_pr prompt lacks %q:\n%s", want, p)
 		}
 	}
-	for _, banned := range []string{"TECH BODY", "Requirements of this service", "ACT-01", "MUST"} {
+	for _, banned := range []string{"TECH BODY", "Requirements of this service", "ACT-01", "MUST", ".hammurapi/base/", " main"} {
 		if strings.Contains(p, banned) {
 			t.Fatalf("update_pr prompt has %q:\n%s", banned, p)
 		}

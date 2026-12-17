@@ -821,9 +821,11 @@ func (s *server) directPush(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) commit(w http.ResponseWriter, r *http.Request, p *project, login string) {
 	var in struct {
-		Branch  string `json:"branch"`
-		Message string `json:"commit_message"`
-		Actions []struct {
+		Branch     string `json:"branch"`
+		Message    string `json:"commit_message"`
+		StartSHA   string `json:"start_sha"`
+		AllowEmpty bool   `json:"allow_empty"`
+		Actions    []struct {
 			Action   string `json:"action"`
 			FilePath string `json:"file_path"`
 			Content  string `json:"content"`
@@ -835,6 +837,9 @@ func (s *server) commit(w http.ResponseWriter, r *http.Request, p *project, logi
 		return
 	}
 	head := s.resolve(p, in.Branch)
+	if in.StartSHA != "" {
+		head = s.resolve(p, in.StartSHA)
+	}
 	if head == nil {
 		fail(w, 400, "You can only create or edit files when you are on a branch")
 		return
@@ -880,6 +885,10 @@ func (s *server) commit(w http.ResponseWriter, r *http.Request, p *project, logi
 			fail(w, 400, "unknown action "+a.Action)
 			return
 		}
+	}
+	if len(in.Actions) == 0 && !in.AllowEmpty {
+		fail(w, 400, "You must specify at least one action")
+		return
 	}
 	c := &commit{ID: newID(), Parents: []string{head.ID}, Message: in.Message, Author: login, Time: time.Now(), Files: files}
 	s.commits[c.ID] = c
