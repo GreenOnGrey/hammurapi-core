@@ -321,6 +321,21 @@ func (mr *MockProviderMockRecorder) Exchange(ctx, code, redirectURL any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Exchange", reflect.TypeOf((*MockProvider)(nil).Exchange), ctx, code, redirectURL)
 }
 
+// FailedChecks mocks base method.
+func (m *MockProvider) FailedChecks(ctx context.Context, token, sha string) ([]git.FailedCheck, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FailedChecks", ctx, token, sha)
+	ret0, _ := ret[0].([]git.FailedCheck)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FailedChecks indicates an expected call of FailedChecks.
+func (mr *MockProviderMockRecorder) FailedChecks(ctx, token, sha any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailedChecks", reflect.TypeOf((*MockProvider)(nil).FailedChecks), ctx, token, sha)
+}
+
 // FindOpenPR mocks base method.
 func (m *MockProvider) FindOpenPR(ctx context.Context, token, branch string) (*git.PRInfo, error) {
 	m.ctrl.T.Helper()
