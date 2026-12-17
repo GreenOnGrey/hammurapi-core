@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -145,5 +146,123 @@ func TestFindOpenPR(t *testing.T) {
 func TestClip(t *testing.T) {
 	if got := clip("привет мир", 7); got != "при …" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// FTR.HMR.DEV-0004 qa PRM-08, FTR.HMR.CMN-0007 qa CT-26: FailedChecks of GitHub returns every failed check run across pages
+// and the latest failed commit statuses, with the whole log of an Actions job (not only its end).
+func TestGitHubFailedChecks(t *testing.T) {
+	early := "ERROR speclint: qa-not-in-code ACT-04\n"
+	long := strings.Repeat("a line of the log\n", 500) + "final failure line\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/commits/abc/check-runs"):
+			page := r.URL.Query().Get("page")
+			runs := []map[string]any{}
+			if page == "1" {
+				for i := 0; i < 5; i++ {
+					runs = append(runs, map[string]any{"id": 1000 + i, "name": "fail-" + strconv.Itoa(i), "status": "completed", "conclusion": "failure",
+						"html_url": "http://ci/" + strconv.Itoa(i), "app": map[string]any{"slug": "github-actions"},
+						"output": map[string]any{"title": "failed " + strconv.Itoa(i)}})
+				}
+				for i := 0; i < 95; i++ {
+					runs = append(runs, map[string]any{"id": 2000 + i, "name": "ok-" + strconv.Itoa(i), "status": "completed", "conclusion": "success"})
+				}
+			} else {
+				for i := 5; i < 10; i++ {
+					runs = append(runs, map[string]any{"id": 1000 + i, "name": "fail-" + strconv.Itoa(i), "status": "completed", "conclusion": "failure",
+						"app": map[string]any{"slug": "github-actions"}})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 105, "check_runs": runs})
+		case strings.Contains(r.URL.Path, "/actions/jobs/") && strings.HasSuffix(r.URL.Path, "/logs"):
+			if strings.Contains(r.URL.Path, "/actions/jobs/1000/") {
+				_, _ = w.Write([]byte(early + long))
+				return
+			}
+			_, _ = w.Write([]byte("short log\n"))
+		case strings.HasSuffix(r.URL.Path, "/commits/abc/statuses"):
+			page := r.URL.Query().Get("page")
+			statuses := []map[string]any{}
+			if page == "1" {
+				for i := 0; i < 99; i++ {
+					statuses = append(statuses, map[string]any{"context": "ok-" + strconv.Itoa(i), "state": "success"})
+				}
+				statuses = append(statuses, map[string]any{"context": "deploy", "state": "failure", "description": "old", "target_url": "http://d1"})
+			} else {
+				statuses = append(statuses, map[string]any{"context": "deploy", "state": "success"},
+					map[string]any{"context": "release", "state": "error", "description": "new release failed", "target_url": "http://d2"})
+			}
+			_ = json.NewEncoder(w).Encode(statuses)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	checks, err := NewGitHub(srv.URL, srv.URL, "o/r", "", "").FailedChecks(context.Background(), "tok", "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checks) != 12 {
+		t.Fatalf("failed checks %d: %+v", len(checks), checks)
+	}
+	if checks[0].Name != "fail-0" || checks[9].Name != "fail-9" || checks[10].Name != "deploy" || checks[10].Output != "old" ||
+		checks[11].Name != "release" || checks[11].Output != "new release failed" {
+		t.Fatalf("failed checks %+v", checks)
+	}
+	if !strings.HasPrefix(checks[0].Log, early) || !strings.Contains(checks[0].Log, "final failure line") || len(checks[0].Log) < len(early+long)-1 {
+		t.Fatalf("the full log is cut: %d bytes", len(checks[0].Log))
+	}
+	if checks[0].Output != "failed 0" || checks[0].URL != "http://ci/0" {
+		t.Fatalf("output %+v", checks[0])
+	}
+}
+
+// FTR.HMR.DEV-0004 qa PRM-08, FTR.HMR.CMN-0007 qa CT-26: FailedChecks of GitLab returns all failed jobs across pages with
+// their full traces; allow_failure jobs are not failures.
+func TestGitLabFailedChecks(t *testing.T) {
+	early := "ERROR speclint: qa-not-in-code ACT-04\n"
+	long := strings.Repeat("trace line\n", 600) + "final\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/repository/commits/abc"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"last_pipeline": map[string]any{"id": 90}})
+		case strings.HasSuffix(r.URL.Path, "/pipelines/90/jobs"):
+			page := r.URL.Query().Get("page")
+			jobs := []map[string]any{}
+			if page == "1" {
+				for i := 1; i <= 10; i++ {
+					jobs = append(jobs, map[string]any{"id": i, "name": "job-" + strconv.Itoa(i), "stage": "test", "web_url": "http://j/" + strconv.Itoa(i), "failure_reason": "script_failure"})
+				}
+				for i := 0; i < 90; i++ {
+					jobs = append(jobs, map[string]any{"id": 500 + i, "name": "flaky-" + strconv.Itoa(i), "stage": "test", "allow_failure": true})
+				}
+			} else {
+				jobs = append(jobs, map[string]any{"id": 11, "name": "job-11", "stage": "lint", "web_url": "http://j/11", "failure_reason": "script_failure"})
+			}
+			_ = json.NewEncoder(w).Encode(jobs)
+		case strings.Contains(r.URL.Path, "/jobs/") && strings.HasSuffix(r.URL.Path, "/trace"):
+			if strings.HasSuffix(r.URL.Path, "/jobs/1/trace") {
+				_, _ = w.Write([]byte(early + long))
+				return
+			}
+			_, _ = w.Write([]byte("FAIL\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	checks, err := NewGitLab(srv.URL, srv.URL, "g/r", "", "").FailedChecks(context.Background(), "tok", "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checks) != 11 {
+		t.Fatalf("failed checks %d: %+v", len(checks), checks)
+	}
+	if checks[0].Name != "test: job-1" || checks[10].Name != "lint: job-11" {
+		t.Fatalf("failed checks %+v", checks)
+	}
+	if !strings.HasPrefix(checks[0].Log, early) || !strings.Contains(checks[0].Log, "final") || len(checks[0].Log) < len(early+long)-1 {
+		t.Fatalf("the full trace is cut: %d bytes", len(checks[0].Log))
 	}
 }

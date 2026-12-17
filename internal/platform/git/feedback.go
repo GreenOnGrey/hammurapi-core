@@ -20,6 +20,7 @@ const (
 	feedbackLogLines = 80   // the end of the log of a failed check
 	feedbackLogBytes = 8000 // and at most so many bytes of it
 	feedbackText     = 4000 // of one comment or one output of a check
+	feedbackPages    = 100  // a safety bound of pages of failed checks and statuses of one commit
 )
 
 // PRComment is a comment of a PR: a review, a comment of the conversation or a line comment.
@@ -126,6 +127,110 @@ func lastPage(link string) int {
 	return 0
 }
 
+// FailedChecks returns all failed check runs and commit statuses of sha with their full logs.
+// Unlike PRFeedback it does not limit the number of checks and keeps the whole log of every check
+// (FTR.HMR.CMN-0007 R10, FTR.HMR.DEV-0004 R21).
+func (g *GitHub) FailedChecks(ctx context.Context, token, sha string) ([]FailedCheck, error) {
+	return g.failedChecks(ctx, token, sha, 0, true)
+}
+
+// failedChecks reads the failed check runs and commit statuses of sha. limit > 0 bounds the number
+// of checks; full keeps the whole log and output instead of their end and a clip.
+func (g *GitHub) failedChecks(ctx context.Context, token, sha string, limit int, full bool) ([]FailedCheck, error) {
+	out := []FailedCheck{}
+	type checkRun struct {
+		ID         int64  `json:"id"`
+		Name       string `json:"name"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+		HTMLURL    string `json:"html_url"`
+		App        struct {
+			Slug string `json:"slug"`
+		} `json:"app"`
+		Output struct {
+			Title   string `json:"title"`
+			Summary string `json:"summary"`
+			Text    string `json:"text"`
+		} `json:"output"`
+	}
+	for page := 1; page <= feedbackPages; page++ {
+		var runs struct {
+			Total     int        `json:"total_count"`
+			CheckRuns []checkRun `json:"check_runs"`
+		}
+		path := g.r("/commits/" + url.PathEscape(sha) + "/check-runs?filter=latest&per_page=100&page=" + strconv.Itoa(page))
+		resp, err := g.api.call(ctx, "check_runs", token, http.MethodGet, path, nil, &runs)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range runs.CheckRuns {
+			if githubCheckRun(r.Status, r.Conclusion) != CIFailure || (limit > 0 && len(out) >= limit) {
+				continue
+			}
+			output := strings.Join(nonEmpty(r.Output.Title, r.Output.Summary, r.Output.Text), "\n")
+			if !full {
+				output = clip(output, feedbackText)
+			}
+			fc := FailedCheck{Name: r.Name, URL: r.HTMLURL, Output: output}
+			if r.App.Slug == "github-actions" { // the check run of a job is the job: its log needs Actions: read
+				// a log the bot may not read (no Actions permission), past its retention or that failed to come
+				// leaves the check its summary: it does not fail the feedback
+				if raw, err := g.api.raw(ctx, "job_log", token, g.r("/actions/jobs/"+strconv.FormatInt(r.ID, 10)+"/logs")); err == nil {
+					if full {
+						fc.Log = string(raw)
+					} else {
+						fc.Log = logTail(raw)
+					}
+				}
+			}
+			out = append(out, fc)
+		}
+		if !full || len(runs.CheckRuns) < 100 || (runs.Total > 0 && page*100 >= runs.Total) {
+			break
+		}
+		if last := lastPage(resp.Header.Get("Link")); last > 0 && page >= last {
+			break
+		}
+	}
+	type commitStatus struct {
+		Context     string `json:"context"`
+		State       string `json:"state"`
+		Description string `json:"description"`
+		TargetURL   string `json:"target_url"`
+	}
+	var statuses []commitStatus
+	for page := 1; page <= feedbackPages; page++ {
+		var pageStatuses []commitStatus
+		path := g.r("/commits/" + url.PathEscape(sha) + "/statuses?per_page=100&page=" + strconv.Itoa(page))
+		resp, err := g.api.call(ctx, "commit_statuses", token, http.MethodGet, path, nil, &pageStatuses)
+		if err != nil {
+			return nil, err
+		}
+		statuses = append(statuses, pageStatuses...)
+		if !full || len(pageStatuses) < 100 {
+			break
+		}
+		if last := lastPage(resp.Header.Get("Link")); last > 0 && page >= last {
+			break
+		}
+	}
+	seen := map[string]bool{}
+	for _, s := range statuses { // the newest first: the latest status of every context
+		if seen[s.Context] {
+			continue
+		}
+		seen[s.Context] = true
+		if (s.State == "failure" || s.State == "error") && (limit == 0 || len(out) < limit) {
+			output := s.Description
+			if !full {
+				output = clip(output, feedbackText)
+			}
+			out = append(out, FailedCheck{Name: s.Context, URL: s.TargetURL, Output: output})
+		}
+	}
+	return out, nil
+}
+
 // PRFeedback reads the reviews, the comments and the line comments of a PR and the failed check runs
 // and commit statuses of sha with the end of the logs of GitHub Actions jobs.
 func (g *GitHub) PRFeedback(ctx context.Context, token string, number int, sha string) (*PRFeedback, error) {
@@ -183,60 +288,11 @@ func (g *GitHub) PRFeedback(ctx context.Context, token string, number int, sha s
 	if sha == "" {
 		return out, nil
 	}
-	var runs struct {
-		CheckRuns []struct {
-			ID         int64  `json:"id"`
-			Name       string `json:"name"`
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-			HTMLURL    string `json:"html_url"`
-			App        struct {
-				Slug string `json:"slug"`
-			} `json:"app"`
-			Output struct {
-				Title   string `json:"title"`
-				Summary string `json:"summary"`
-				Text    string `json:"text"`
-			} `json:"output"`
-		} `json:"check_runs"`
-	}
-	if _, err := g.api.call(ctx, "check_runs", token, http.MethodGet, g.r("/commits/"+url.PathEscape(sha)+"/check-runs?filter=latest&per_page=100"), nil, &runs); err != nil {
+	failed, err := g.failedChecks(ctx, token, sha, FeedbackChecks, false)
+	if err != nil {
 		return nil, err
 	}
-	for _, r := range runs.CheckRuns {
-		if githubCheckRun(r.Status, r.Conclusion) != CIFailure || len(out.Failed) >= FeedbackChecks {
-			continue
-		}
-		fc := FailedCheck{Name: r.Name, URL: r.HTMLURL,
-			Output: clip(strings.Join(nonEmpty(r.Output.Title, r.Output.Summary, r.Output.Text), "\n"), feedbackText)}
-		if r.App.Slug == "github-actions" { // the check run of a job is the job: its log needs Actions: read
-			// a log the bot may not read (no Actions permission), past its retention or that failed to come
-			// leaves the check its summary: it does not fail the feedback
-			if raw, err := g.api.raw(ctx, "job_log", token, g.r("/actions/jobs/"+strconv.FormatInt(r.ID, 10)+"/logs")); err == nil {
-				fc.Log = logTail(raw)
-			}
-		}
-		out.Failed = append(out.Failed, fc)
-	}
-	var statuses []struct {
-		Context     string `json:"context"`
-		State       string `json:"state"`
-		Description string `json:"description"`
-		TargetURL   string `json:"target_url"`
-	}
-	if _, err := g.api.call(ctx, "commit_statuses", token, http.MethodGet, g.r("/commits/"+url.PathEscape(sha)+"/statuses?per_page=100"), nil, &statuses); err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	for _, s := range statuses { // the newest first: the latest status of every context
-		if seen[s.Context] {
-			continue
-		}
-		seen[s.Context] = true
-		if (s.State == "failure" || s.State == "error") && len(out.Failed) < FeedbackChecks {
-			out.Failed = append(out.Failed, FailedCheck{Name: s.Context, URL: s.TargetURL, Output: clip(s.Description, feedbackText)})
-		}
-	}
+	out.Failed = failed
 	return out, nil
 }
 
@@ -248,6 +304,61 @@ func nonEmpty(xs ...string) []string {
 		}
 	}
 	return out
+}
+
+// FailedChecks returns all failed jobs of the last pipeline of sha with their full traces
+// (FTR.HMR.CMN-0007 R10, FTR.HMR.DEV-0004 R21).
+func (g *GitLab) FailedChecks(ctx context.Context, token, sha string) ([]FailedCheck, error) {
+	return g.failedChecks(ctx, token, sha, 0, true)
+}
+
+// failedChecks reads the failed jobs of the last pipeline of sha. limit > 0 bounds the number of
+// jobs; full keeps the whole trace and output instead of their end and a clip.
+func (g *GitLab) failedChecks(ctx context.Context, token, sha string, limit int, full bool) ([]FailedCheck, error) {
+	out := []FailedCheck{}
+	var commit struct {
+		LastPipeline *struct {
+			ID int64 `json:"id"`
+		} `json:"last_pipeline"`
+	}
+	if _, err := g.api.call(ctx, "commit", token, http.MethodGet, g.p("/repository/commits/"+url.PathEscape(sha)), nil, &commit); err != nil {
+		return nil, err
+	}
+	if commit.LastPipeline == nil {
+		return out, nil
+	}
+	for page := 1; page <= feedbackPages; page++ {
+		var jobs []struct {
+			ID            int64  `json:"id"`
+			Name          string `json:"name"`
+			Stage         string `json:"stage"`
+			WebURL        string `json:"web_url"`
+			FailureReason string `json:"failure_reason"`
+			AllowFailure  bool   `json:"allow_failure"`
+		}
+		jp := g.p("/pipelines/" + strconv.FormatInt(commit.LastPipeline.ID, 10) + "/jobs?scope[]=failed&per_page=100&page=" + strconv.Itoa(page))
+		if _, err := g.api.call(ctx, "pipeline_jobs", token, http.MethodGet, jp, nil, &jobs); err != nil {
+			return nil, err
+		}
+		for _, j := range jobs {
+			if j.AllowFailure || (limit > 0 && len(out) >= limit) {
+				continue
+			}
+			fc := FailedCheck{Name: j.Stage + ": " + j.Name, URL: j.WebURL, Output: j.FailureReason}
+			if raw, err := g.api.raw(ctx, "job_trace", token, g.p("/jobs/"+strconv.FormatInt(j.ID, 10)+"/trace")); err == nil { // as on GitHub
+				if full {
+					fc.Log = string(raw)
+				} else {
+					fc.Log = logTail(raw)
+				}
+			}
+			out = append(out, fc)
+		}
+		if !full || len(jobs) < 100 {
+			break
+		}
+	}
+	return out, nil
 }
 
 // PRFeedback reads the notes of a merge request (not the system ones) and the failed jobs of the last
@@ -284,38 +395,10 @@ func (g *GitLab) PRFeedback(ctx context.Context, token string, number int, sha s
 	if sha == "" {
 		return out, nil
 	}
-	var commit struct {
-		LastPipeline *struct {
-			ID int64 `json:"id"`
-		} `json:"last_pipeline"`
-	}
-	if _, err := g.api.call(ctx, "commit", token, http.MethodGet, g.p("/repository/commits/"+url.PathEscape(sha)), nil, &commit); err != nil {
+	failed, err := g.failedChecks(ctx, token, sha, FeedbackChecks, false)
+	if err != nil {
 		return nil, err
 	}
-	if commit.LastPipeline == nil {
-		return out, nil
-	}
-	var jobs []struct {
-		ID            int64  `json:"id"`
-		Name          string `json:"name"`
-		Stage         string `json:"stage"`
-		WebURL        string `json:"web_url"`
-		FailureReason string `json:"failure_reason"`
-		AllowFailure  bool   `json:"allow_failure"`
-	}
-	jp := g.p("/pipelines/" + strconv.FormatInt(commit.LastPipeline.ID, 10) + "/jobs?scope[]=failed&per_page=100")
-	if _, err := g.api.call(ctx, "pipeline_jobs", token, http.MethodGet, jp, nil, &jobs); err != nil {
-		return nil, err
-	}
-	for _, j := range jobs {
-		if j.AllowFailure || len(out.Failed) >= FeedbackChecks {
-			continue
-		}
-		fc := FailedCheck{Name: j.Stage + ": " + j.Name, URL: j.WebURL, Output: j.FailureReason}
-		if raw, err := g.api.raw(ctx, "job_trace", token, g.p("/jobs/"+strconv.FormatInt(j.ID, 10)+"/trace")); err == nil { // as on GitHub
-			fc.Log = logTail(raw)
-		}
-		out.Failed = append(out.Failed, fc)
-	}
+	out.Failed = failed
 	return out, nil
 }

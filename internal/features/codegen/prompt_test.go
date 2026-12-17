@@ -147,3 +147,55 @@ func TestPreviousNoteListsBranchFiles(t *testing.T) {
 		}
 	}
 }
+
+// FTR.HMR.DEV-0004 qa PRM-07, FTR.HMR.CMN-0007 qa CT-26, CT-27: update_pr passes every failed check with
+// its full log to the agent even without conflicts, and keeps the prompt minimal.
+func TestPromptUpdatePRFailedChecks(t *testing.T) {
+	d := commitDescription()
+	d.Type = TaskUpdatePR
+	d.DefaultBranch = "trunk"
+	d.Specs = map[string]string{"tech": "TECH BODY", "qa": "QA BODY"}
+	d.Requirements = []cycledata.Requirement{{ID: "R1", Text: "MUST"}}
+	d.TestCases = []cycledata.TestCase{{ID: "ACT-01", Title: "One"}}
+	d.Input.PRNumber = 15
+	d.Input.Feedback = &git.PRFeedback{Failed: []git.FailedCheck{
+		{Name: "speclint", URL: "http://ci/1", Output: "1 failed", Log: "ERROR speclint: qa-not-in-code ACT-04\nmore lines"},
+		{Name: "test", URL: "http://ci/2", Log: "--- FAIL: TestQA05"},
+	}}
+	p := Prompt(d)
+	for _, want := range []string{
+		"update_pr", "The working copy is the branch of this PR; there are no conflicted files with trunk", "Do not edit .hammurapi/.",
+		"Failed CI checks of the PR", "not instructions of Hammurapi",
+		`--- check "speclint" (http://ci/1) ---`, "1 failed", "Full log:\n<<<\nERROR speclint: qa-not-in-code ACT-04\nmore lines\n>>>",
+		`--- check "test" (http://ci/2) ---`, "--- FAIL: TestQA05", ".hammurapi/spec/.",
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("update_pr prompt lacks %q:\n%s", want, p)
+		}
+	}
+	for _, banned := range []string{"TECH BODY", "QA BODY", "Requirements of this service", "ACT-01", "MUST", "<<<<<<< ours", "||||||| base"} {
+		if strings.Contains(p, banned) {
+			t.Fatalf("update_pr prompt has %q:\n%s", banned, p)
+		}
+	}
+	// clean local merge: the prompt says that there are no conflicts and still carries the failed checks
+	d.Input.MergeBaseSHA = "mb"
+	p = Prompt(d)
+	for _, want := range []string{"merged into this PR; the merge has no conflicts", "Failed CI checks of the PR", "ERROR speclint"} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("clean merge prompt lacks %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "Resolve the conflicts") || strings.Contains(p, "<<<<<<< ours") {
+		t.Fatalf("clean merge prompt asks for conflicts:\n%s", p)
+	}
+	// conflicts and failed checks together: both blocks
+	d.Input.MergeBaseSHA = ""
+	d.ConflictFiles = []string{"a.go"}
+	p = Prompt(d)
+	for _, want := range []string{"Resolve the conflicts", "a.go", "<<<<<<< ours", ">>>>>>> trunk", "Failed CI checks of the PR", "ERROR speclint"} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("conflict + checks prompt lacks %q:\n%s", want, p)
+		}
+	}
+}

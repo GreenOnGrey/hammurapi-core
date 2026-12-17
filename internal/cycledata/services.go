@@ -386,9 +386,10 @@ func (d *DB) PRsByHead(ctx context.Context, repo, sha, branch string) ([]PR, err
 	return d.prs(ctx, `lower(p.repo) = lower($1) AND (p.head_sha = $2 OR ($3 <> '' AND p.branch = $3 AND p.state = 'open'))`, repo, sha, branch)
 }
 
-// SetPRHead updates the head sha (new commits) and clears CI.
+// SetPRHead updates the head sha (new commits) and clears CI when the head changes.
 func (d *DB) SetPRHead(ctx context.Context, id uuid.UUID, sha string) error {
-	_, err := d.q.Exec(ctx, `UPDATE pull_requests SET head_sha = $2, ci_status = CASE WHEN head_sha = $2 THEN ci_status END WHERE id = $1`, id, sha)
+	_, err := d.q.Exec(ctx, `UPDATE pull_requests SET head_sha = $2,
+		ci_status = CASE WHEN head_sha IS DISTINCT FROM $2 THEN NULL ELSE ci_status END WHERE id = $1`, id, sha)
 	return err
 }
 

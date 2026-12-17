@@ -293,6 +293,32 @@ func (c *Code) repo(ctx context.Context, d *Description) (git.Provider, string, 
 	return p, tok, err
 }
 
+// prFailedChecks reads all failed checks of the head of the PR from the provider, regardless of
+// the CI status stored by Hammurapi: update_pr passes them to the agent (FTR.HMR.CMN-0007 R10).
+func (c *Code) prFailedChecks(ctx context.Context, p git.Provider, token string, number int) ([]git.FailedCheck, error) {
+	info, err := p.GetPR(ctx, token, number)
+	if err != nil {
+		return nil, fmt.Errorf("read the PR: %w", err)
+	}
+	if info.HeadSHA == "" {
+		return nil, nil
+	}
+	checks, err := p.FailedChecks(ctx, token, info.HeadSHA)
+	if err != nil {
+		return nil, fmt.Errorf("read the failed checks of the PR head: %w", err)
+	}
+	return checks, nil
+}
+
+// finishPR reads the PR after a change without an agent and returns the successful result.
+func finishPR(ctx context.Context, p git.Provider, token string, number int, summary string) Result {
+	pr, err := p.GetPR(ctx, token, number)
+	if err != nil {
+		return failed(ClassGit, err)
+	}
+	return Result{Status: "succeeded", PRNumber: pr.Number, PRURL: pr.URL, Branch: pr.Branch, HeadSHA: pr.HeadSHA, Summary: summary}
+}
+
 // saveTaskInput stores the internal snapshot fields of update_pr in the task
 // input, so code.apply commits against the same trees the agent worked with.
 func (c *Code) saveTaskInput(ctx context.Context, id uuid.UUID, in TaskInput) error {
@@ -347,19 +373,32 @@ func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.Raw
 		return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("default branch: %w", err)))
 	}
 	d.DefaultBranch = base
+	var failedChecks []git.FailedCheck
+	if d.Type == TaskUpdatePR && d.Input.PRNumber > 0 {
+		var err error
+		failedChecks, err = c.prFailedChecks(ctx, p, token, d.Input.PRNumber)
+		if err != nil {
+			return nil, c.finish(ctx, t, failed(ClassGit, err))
+		}
+		if len(failedChecks) > 0 {
+			if d.Input.Feedback == nil {
+				d.Input.Feedback = &git.PRFeedback{}
+			}
+			d.Input.Feedback.Failed = failedChecks
+		}
+	}
 	// R10: tasks without an agent
+	providerUpdated := false
 	switch d.Type {
 	case TaskRevert:
 		return nil, c.finish(ctx, t, revert(ctx, p, token, base, d))
 	case TaskUpdatePR:
 		if d.Input.PRNumber > 0 {
 			if err := p.UpdatePRBranch(ctx, token, d.Input.PRNumber); err == nil {
-				pr, err := p.GetPR(ctx, token, d.Input.PRNumber)
-				if err != nil {
-					return nil, c.finish(ctx, t, failed(ClassGit, err))
+				providerUpdated = true
+				if len(failedChecks) == 0 {
+					return nil, c.finish(ctx, t, finishPR(ctx, p, token, d.Input.PRNumber, "Updated the PR with the default branch"))
 				}
-				return nil, c.finish(ctx, t, Result{Status: "succeeded", PRNumber: pr.Number, PRURL: pr.URL, Branch: pr.Branch, HeadSHA: pr.HeadSHA,
-					Summary: "Updated the PR with the default branch"})
 			}
 		}
 	}
@@ -372,9 +411,16 @@ func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.Raw
 	}
 	ref := base
 	branchSHA := ""
-	if h, err := p.BranchHead(ctx, token, d.Branch); err == nil && h != "" {
+	branchHead, headErr := p.BranchHead(ctx, token, d.Branch)
+	if headErr == nil && branchHead != "" {
 		ref = d.Branch
-		branchSHA = h
+		branchSHA = branchHead
+	}
+	if d.Type == TaskUpdatePR && ref != d.Branch {
+		if headErr == nil {
+			headErr = fmt.Errorf("the branch %s has no head", d.Branch)
+		}
+		return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("read the head of the PR branch: %w", headErr)))
 	}
 	overlay := specOverlay(d)
 	if d.Type != TaskUpdatePR {
@@ -383,52 +429,50 @@ func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.Raw
 		}
 	}
 	skip := map[string]bool{}
-	if d.Type == TaskUpdatePR && ref == d.Branch {
+	if d.Type == TaskUpdatePR && ref == d.Branch && !providerUpdated {
+		needsMerge := true
 		if baseSHA, err := p.BranchHead(ctx, token, base); err == nil {
 			if ok, err := p.IsAncestor(ctx, token, baseSHA, branchSHA); err == nil && ok {
-				pr, err := p.GetPR(ctx, token, d.Input.PRNumber)
-				if err != nil {
-					return nil, c.finish(ctx, t, failed(ClassGit, err))
+				needsMerge = false
+				if len(failedChecks) == 0 {
+					return nil, c.finish(ctx, t, finishPR(ctx, p, token, d.Input.PRNumber, "The PR already contains the default branch"))
 				}
-				return nil, c.finish(ctx, t, Result{Status: "succeeded", PRNumber: pr.Number, PRURL: pr.URL, Branch: pr.Branch, HeadSHA: pr.HeadSHA,
-					Summary: "The PR already contains the default branch"})
 			}
 		}
-		merged, err := c.mergeUpdatePRBranch(ctx, p, token, base, d.Branch, branchSHA)
-		if err != nil {
-			return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("merge the default branch: %w", err)))
-		}
-		if len(merged.Conflicts) == 0 {
-			// The provider API refused the update, but the three-way merge is
-			// clean: record the merge commit directly.
-			changes, err := diffSnapshots(ctx, newBlobSource(p, token), merged.Base, merged.Merged)
+		if needsMerge {
+			merged, err := c.mergeUpdatePRBranch(ctx, p, token, base, d.Branch, branchSHA)
 			if err != nil {
-				return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("merged working copy: %w", err)))
+				return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("merge the default branch: %w", err)))
 			}
-			if len(changes) == 0 {
-				pr, err := p.GetPR(ctx, token, d.Input.PRNumber)
+			if len(merged.Conflicts) == 0 && len(failedChecks) == 0 {
+				// The provider API refused the update, but the three-way merge is
+				// clean: record the merge commit directly.
+				changes, err := diffSnapshots(ctx, newBlobSource(p, token), merged.Base, merged.Merged)
 				if err != nil {
-					return nil, c.finish(ctx, t, failed(ClassGit, err))
+					return nil, c.finish(ctx, t, failed(ClassGit, fmt.Errorf("merged working copy: %w", err)))
 				}
-				return nil, c.finish(ctx, t, Result{Status: "succeeded", PRNumber: pr.Number, PRURL: pr.URL, Branch: pr.Branch, HeadSHA: pr.HeadSHA,
-					Summary: "The PR already contains the default branch"})
+				if len(changes) == 0 {
+					return nil, c.finish(ctx, t, finishPR(ctx, p, token, d.Input.PRNumber, "The PR already contains the default branch"))
+				}
+				d.MergeParentSHA = merged.BaseSHA
+				res := commit(ctx, p, token, d, Result{Summary: "Updated the PR with the default branch"}, changes, "Updated the PR with the default branch")
+				return nil, c.finish(ctx, t, res)
 			}
-			d.MergeParentSHA = merged.BaseSHA
-			res := commit(ctx, p, token, d, Result{Summary: "Updated the PR with the default branch"}, changes, "Updated the PR with the default branch")
-			return nil, c.finish(ctx, t, res)
+			d.Input.BaseBranch, d.Input.BaseSHA, d.Input.BranchSHA, d.Input.MergeBaseSHA =
+				base, merged.BaseSHA, merged.BranchSHA, merged.MergeBaseSHA
+			d.ConflictFiles = merged.Conflicts
+			overrides, omit := merged.workingCopy()
+			for name, body := range overrides {
+				overlay[name] = body
+			}
+			skip = omit
+			ref = base // the merged working copy starts from the default branch tree
 		}
-		d.Input.BaseBranch, d.Input.BaseSHA, d.Input.BranchSHA, d.Input.MergeBaseSHA =
-			base, merged.BaseSHA, merged.BranchSHA, merged.MergeBaseSHA
+	}
+	if d.Type == TaskUpdatePR && (len(failedChecks) > 0 || d.Input.MergeBaseSHA != "") {
 		if err := c.saveTaskInput(ctx, t.ID, d.Input); err != nil {
 			return nil, err
 		}
-		d.ConflictFiles = merged.Conflicts
-		overrides, omit := merged.workingCopy()
-		for name, body := range overrides {
-			overlay[name] = body
-		}
-		skip = omit
-		ref = base // the merged working copy starts from the default branch tree
 	}
 	if len(overlay) == 0 {
 		overlay = nil
@@ -711,7 +755,8 @@ func storePR(ctx context.Context, cd *cycledata.DB, t *cycledata.Task, res Resul
 		kind = "revert"
 	}
 	pr, err := cd.PRByRepoNumber(ctx, svc.Repo, res.PRNumber)
-	if errors.Is(err, cycledata.ErrNotFound) {
+	newPR := errors.Is(err, cycledata.ErrNotFound)
+	if newPR {
 		pr = &cycledata.PR{Repo: svc.Repo, Number: res.PRNumber, Kind: kind, FeatureID: *t.FeatureID, ServiceID: &t.ServiceID,
 			ByAgent: true, State: "open", Review: "required"}
 		if svc.Autonomy == domain.AutonomyAutonomous {
@@ -727,7 +772,9 @@ func storePR(ctx context.Context, cd *cycledata.DB, t *cycledata.Task, res Resul
 	if res.Branch != "" {
 		pr.Branch = res.Branch
 	}
-	if res.HeadSHA != "" {
+	// For an existing PR the new head is applied by SetPRHead after UpsertPR: when the
+	// head changes, SetPRHead clears the CI status of the old head (FTR.HMR.DEV-0004 R17).
+	if newPR && res.HeadSHA != "" {
 		pr.HeadSHA = res.HeadSHA
 	}
 	if res.PRTitle != "" {

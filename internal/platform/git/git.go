@@ -210,6 +210,9 @@ type Provider interface {
 	// PRFeedback is what a PR says about its code: the comments and the checks of sha that failed
 	// (FTR.HMR.DEV-0004 R18).
 	PRFeedback(ctx context.Context, token string, number int, sha string) (*PRFeedback, error)
+	// FailedChecks returns all failed checks of sha with their full logs (FTR.HMR.CMN-0007 R10,
+	// FTR.HMR.DEV-0004 R21).
+	FailedChecks(ctx context.Context, token, sha string) ([]FailedCheck, error)
 	// ParseHook normalizes push, tag, PR/MR, review, comment and check webhooks; nil for others.
 	ParseHook(h http.Header, body []byte) (*HookEvent, error)
 
