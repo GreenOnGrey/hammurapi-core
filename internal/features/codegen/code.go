@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -71,6 +73,8 @@ type Description struct {
 	// OtherTestCases are marked with other services: for reference only (FTR.HMR.SPEC-0005 R5).
 	OtherTestCases []cycledata.TestCase `json:"otherTestCases,omitempty"`
 	Specs          map[string]string    `json:"specs"`
+	// DesignFiles are the files of the design gate next to spec.md: name → content.
+	DesignFiles map[string]string `json:"designFiles,omitempty"`
 	// Contracts are the contract files of the service next to tech: name → content (FTR.HMR.SPEC-0004 R8).
 	Contracts map[string]string `json:"contracts,omitempty"`
 	Input     TaskInput         `json:"input"`
@@ -212,11 +216,12 @@ func (c *Code) describe(ctx context.Context, t *cycledata.Task) (*Description, e
 			}
 		}
 		if token, err := c.Git.BotToken(ctx); err == nil {
-			for _, a := range []domain.Area{domain.AreaProduct, domain.AreaArch, domain.AreaTech, domain.AreaQA} {
+			for _, a := range []domain.Area{domain.AreaProduct, domain.AreaDesign, domain.AreaArch, domain.AreaTech, domain.AreaQA} {
 				if file, err := c.Git.GetFile(ctx, token, f.Branch, git.SpecPath(f.DomainKey, f.SystemKey, f.UniqueID, string(a))); err == nil {
 					d.Specs[string(a)] = string(file.Content)
 				}
 			}
+			d.DesignFiles = c.designFiles(ctx, token, f.Branch, f)
 			// as the documents above: without the contract the task still runs
 			if d.Contracts, err = speccontract.Contracts(ctx, c.Git, token, f, svc.Key, contractMaxBytes); err != nil {
 				slog.WarnContext(ctx, "the contracts of the service are not read", "feature", f.UniqueID, "service", svc.Key, "err", err)
@@ -233,6 +238,45 @@ func (c *Code) describe(ctx context.Context, t *cycledata.Task) (*Description, e
 		}
 	}
 	return d, nil
+}
+
+// designMaxBytes bounds one design file of the working copy.
+const designMaxBytes = 5 << 20
+
+// designFiles reads the files of the design gate next to spec.md (mockups.html
+// and other files) for the working copy; spec.md itself is in Specs["design"].
+func (c *Code) designFiles(ctx context.Context, token, ref string, f *specdata.Feature) map[string]string {
+	dir := path.Dir(git.SpecPath(f.DomainKey, f.SystemKey, f.UniqueID, string(domain.AreaDesign)))
+	entries, err := c.Git.Tree(ctx, token, ref, dir)
+	if err != nil {
+		if !errors.Is(err, git.ErrNotFound) {
+			slog.WarnContext(ctx, "the design files of the feature are not listed", "feature", f.UniqueID, "err", err)
+		}
+		return nil
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		name := strings.TrimPrefix(e.Path, dir+"/")
+		if name == e.Path || name == "" || name == "spec.md" || !cleanOverlayName(name) {
+			continue
+		}
+		if e.Size > designMaxBytes || len(out) >= 100 {
+			continue
+		}
+		file, err := c.Git.GetFile(ctx, token, ref, e.Path)
+		if err != nil {
+			slog.WarnContext(ctx, "a design file is not read", "feature", f.UniqueID, "path", e.Path, "err", err)
+			continue
+		}
+		if int64(len(file.Content)) > designMaxBytes {
+			continue
+		}
+		out[name] = string(file.Content)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // repo is the provider bound to the repository of the task and the bot token.
@@ -312,10 +356,22 @@ func (c *Code) Start(ctx context.Context, run workflows.RunRef, payload json.Raw
 		ref = d.Branch
 	}
 	extra := ""
-	var overlay map[string][]byte
+	overlay := specOverlay(d)
+	if d.Type != TaskUpdatePR {
+		if prev := c.previousNote(ctx, p, token, t, d); prev != "" {
+			overlay[previousFile] = []byte(prev)
+		}
+	}
 	if d.Type == TaskUpdatePR && ref == d.Branch {
 		extra = base // the files of the default branch, so the agent sees the conflict set
-		overlay = c.updatePRBaseFiles(ctx, p, token, base, d.Input.PRNumber)
+		for name, body := range c.updatePRBaseFiles(ctx, p, token, base, d.Input.PRNumber) {
+			if _, seen := overlay[name]; !seen {
+				overlay[name] = body
+			}
+		}
+	}
+	if len(overlay) == 0 {
+		overlay = nil
 	}
 	upload := uuid.NewSHA1(uuid.NameSpaceURL, []byte("hammurapi:task:"+t.ID.String())).String()
 	if err := c.upload(ctx, p, token, ref, extra, upload, overlay); err != nil {

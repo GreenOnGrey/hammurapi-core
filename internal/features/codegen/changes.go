@@ -135,7 +135,7 @@ func ReadChanges(r io.Reader) ([]git.FileChange, string, []string, error) {
 			continue
 		}
 		if p == ".hammurapi" || strings.HasPrefix(p, ".hammurapi/") {
-			continue // the base files of update_pr are for reading, not a change of the work
+			continue // the base files of update_pr, the specification files and previous.md are for reading, not a change of the work
 		}
 		if p == PlanFile {
 			plan = string(files[p])
