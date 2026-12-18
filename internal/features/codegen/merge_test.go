@@ -53,6 +53,67 @@ func TestMergeTextConflict(t *testing.T) {
 	}
 }
 
+// FTR.HMR.CMN-0007 qa CT-28: an insertion on the border of the other side's
+// changed range is a conflict and must not panic with a reversed slice.
+func TestCT28MergeTextBoundaryInsertion(t *testing.T) {
+	cases := []struct {
+		name, ours, theirs string
+	}{
+		{"insertion before the changed line", "a\nB\nc\n", "a\nx\nb\nc\n"},
+		{"insertion after the changed line", "a\nB\nc\n", "a\nb\nx\nc\n"},
+		{"insertion at the start of a deleted block", "a\nc\n", "a\nx\nb\nc\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, conflicts := mergeText([]byte("a\nb\nc\n"), []byte(c.ours), []byte(c.theirs), "main")
+			if conflicts != 1 || !strings.Contains(string(got), "<<<<<<< ours\n") || !strings.Contains(string(got), ">>>>>>> main\n") {
+				t.Fatalf("conflicts=%d got %q", conflicts, got)
+			}
+		})
+	}
+}
+
+// FTR.HMR.CMN-0007 qa CT-28: random edits never panic and keep markers balanced.
+func TestCT28MergeTextNeverPanics(t *testing.T) {
+	// Deterministic pseudo-random versions of a few lines: every merge must
+	// return, and conflict markers must be balanced.
+	seed := uint64(42)
+	next := func(n int) int {
+		seed = seed*6364136223846793005 + 1442695040888963407
+		return int((seed >> 33) % uint64(n))
+	}
+	lines := []string{"a\n", "b\n", "c\n", "d\n", "e\n"}
+	randomVersion := func() []byte {
+		var b strings.Builder
+		for _, l := range lines {
+			switch next(5) {
+			case 0:
+				// delete the line
+			case 1:
+				b.WriteString("X\n")
+				b.WriteString(l)
+			case 2:
+				b.WriteString(l)
+				b.WriteString("Y\n")
+			default:
+				b.WriteString(l)
+			}
+		}
+		return []byte(b.String())
+	}
+	for i := 0; i < 2000; i++ {
+		base := []byte("a\nb\nc\nd\ne\n")
+		ours, theirs := randomVersion(), randomVersion()
+		got, conflicts := mergeText(base, ours, theirs, "main")
+		if conflicts < 0 || conflicts > len(lines)*2 {
+			t.Fatalf("case %d: conflicts=%d", i, conflicts)
+		}
+		if strings.Count(string(got), "<<<<<<< ours\n") != conflicts || strings.Count(string(got), ">>>>>>> main\n") != conflicts {
+			t.Fatalf("case %d: unbalanced markers conflicts=%d got=%q", i, conflicts, got)
+		}
+	}
+}
+
 func TestMergeTextNoFinalNewline(t *testing.T) {
 	got, conflicts := mergeText([]byte("a\nb"), []byte("a\nB"), []byte("A\nb"), "main")
 	if conflicts != 0 || string(got) != "A\nB" {

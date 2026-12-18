@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -491,7 +492,7 @@ func (e *Engine) DispatchOnce(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	ectx, cancel := context.WithTimeout(ctx, lease)
-	out, derr := h.Do(ectx, ref, payload)
+	out, derr := callEffect(ectx, h, ref, payload)
 	cancel()
 	return true, postgres.InTx(ctx, e.pool, func(tx pgx.Tx) error {
 		if derr != nil {
@@ -518,6 +519,18 @@ func (e *Engine) DispatchOnce(ctx context.Context) (bool, error) {
 		}
 		return nil
 	})
+}
+
+// callEffect runs an effect handler and turns a panic into an ordinary error:
+// one broken task must not crash the whole worker and leave other tasks stuck.
+func callEffect(ctx context.Context, h EffectHandler, ref RunRef, payload []byte) (out []NewEvent, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.ErrorContext(ctx, "effect panicked", "run", ref.ID, "panic", r, "stack", string(debug.Stack()))
+			err = fmt.Errorf("effect panicked: %v", r)
+		}
+	}()
+	return h.Do(ctx, ref, payload)
 }
 
 func (e *Engine) exportGauge(ctx context.Context) {

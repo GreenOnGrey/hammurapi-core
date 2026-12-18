@@ -146,7 +146,54 @@ func (g *GitHub) GetPR(ctx context.Context, token string, number int) (*PRInfo, 
 	if pr.Merged {
 		info.MergeSHA = pr.MergeSHA
 	}
+	// The review decision is best-effort: an old token or an unavailable GraphQL
+	// call must not fail the head/CI sync; the next pass tries again.
+	if review, err := g.reviewDecision(ctx, token, number); err == nil {
+		info.Review = review
+	}
 	return info, nil
+}
+
+// reviewDecision returns the review state GitHub shows for a PR (FTR.HMR.DEV-0004 R17).
+func (g *GitHub) reviewDecision(ctx context.Context, token string, number int) (string, error) {
+	owner, name, ok := strings.Cut(g.repo, "/")
+	if !ok {
+		return "", fmt.Errorf("github: invalid repository %q", g.repo)
+	}
+	var out struct {
+		Data struct {
+			Repository *struct {
+				PullRequest *struct {
+					ReviewDecision string `json:"reviewDecision"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	body := map[string]any{
+		"query":     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision}}}",
+		"variables": map[string]any{"owner": owner, "name": name, "number": number},
+	}
+	if _, err := g.api.call(ctx, "review_decision", token, http.MethodPost, g.graphqlURL, body, &out); err != nil {
+		return "", err
+	}
+	if len(out.Errors) > 0 {
+		return "", fmt.Errorf("github review_decision: %s", out.Errors[0].Message)
+	}
+	if out.Data.Repository == nil || out.Data.Repository.PullRequest == nil {
+		return "", nil
+	}
+	switch out.Data.Repository.PullRequest.ReviewDecision {
+	case "CHANGES_REQUESTED":
+		return ReviewChangesRequested, nil
+	case "APPROVED":
+		return ReviewApproved, nil
+	case "REVIEW_REQUIRED":
+		return ReviewRequired, nil
+	}
+	return ReviewNone, nil
 }
 
 // FindOpenPR finds the open pull request whose head is branch. GitHub's
@@ -403,11 +450,22 @@ func (g *GitHub) ParseHook(h http.Header, body []byte) (*HookEvent, error) {
 				Number int `json:"number"`
 			} `json:"pull_request"`
 		}
-		if err := json.Unmarshal(body, &p); err != nil || common.Action != "submitted" {
+		if err := json.Unmarshal(body, &p); err != nil {
 			return nil, err
 		}
+		state := ""
+		switch common.Action {
+		case "submitted":
+			state = strings.ToLower(p.Review.State)
+		case "dismissed":
+			// The previous changes_requested/approved review is no longer active
+			// (FTR.HMR.DEV-0004 R17); the processor takes the new decision from the provider.
+			state = "dismissed"
+		default:
+			return nil, nil
+		}
 		return &HookEvent{Kind: "review", Review: &ReviewEvent{EventID: id, Repo: repo, Number: p.PR.Number,
-			State: strings.ToLower(p.Review.State), Body: p.Review.Body, Author: p.Review.User.Login}}, nil
+			State: state, Body: p.Review.Body, Author: p.Review.User.Login}}, nil
 	case "issue_comment", "pull_request_review_comment":
 		var p struct {
 			Comment struct {

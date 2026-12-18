@@ -138,6 +138,14 @@ type HookEvent struct {
 	CI     *CIEvent     `json:"ci,omitempty"`
 }
 
+// Review states of a PR/MR from the provider (FTR.HMR.DEV-0004 R17).
+const (
+	ReviewNone             = "none"
+	ReviewRequired         = "required"
+	ReviewChangesRequested = "changes_requested"
+	ReviewApproved         = "approved"
+)
+
 // PRInfo is the current state of a PR/MR.
 type PRInfo struct {
 	Number    int
@@ -147,7 +155,8 @@ type PRInfo struct {
 	Branch    string
 	HeadSHA   string
 	MergeSHA  string
-	Mergeable *bool // nil: not known yet
+	Mergeable *bool  // nil: not known yet
+	Review    string // "" — not known/did not change; otherwise Review* state
 }
 
 // TreeEntry is a file of a repository tree (FTR.HMR.CMN-0005): its path, the git
