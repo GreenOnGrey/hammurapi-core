@@ -32,6 +32,7 @@ type State struct {
 	Title     string
 	Head      string
 	CI        string // success | failure | pending | none
+	Review    string // provider review decision: none | required | changes_requested | approved; "" — unknown
 	Mergeable *bool  // nil — not known
 }
 
@@ -77,6 +78,16 @@ func (s *Service) Apply(ctx context.Context, pr cycledata.PR, st State) (bool, e
 			}
 			changed = true
 			payload["mergeable"] = *st.Mergeable
+		}
+		if next, ok := cycledata.ReconcileReview(pr, st.Review); ok {
+			set, err := cd.SetPRReviewIf(ctx, pr.ID, pr.Review, next)
+			if err != nil {
+				return err
+			}
+			if set {
+				changed = true
+				payload["review"] = next
+			}
 		}
 		// tech decision 11: «no checks» does not take the place of a status from a JUnit report
 		keepReport := st.CI == git.CINone && cur != nil && (*cur == git.CISuccess || *cur == git.CIFailure)
@@ -229,7 +240,7 @@ func (s *Service) one(ctx context.Context, pr cycledata.PR, tokens map[string]st
 	if info.HeadSHA == "" {
 		return false, errors.New("the provider gave no head of the PR")
 	}
-	st := State{Title: info.Title, Head: info.HeadSHA, Mergeable: info.Mergeable}
+	st := State{Title: info.Title, Head: info.HeadSHA, Review: info.Review, Mergeable: info.Mergeable}
 	if info.HeadSHA != pr.HeadSHA || !final(pr.CIStatus) {
 		if st.CI, err = prov.CommitCI(ctx, token, info.HeadSHA); err != nil {
 			return false, err

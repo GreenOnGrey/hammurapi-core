@@ -233,6 +233,11 @@ func (m TaskMachine) Step(ctx context.Context, tx pgx.Tx, run *workflows.Run, ev
 		}
 		return workflows.Result{State: run.State, Context: run.Context, NextRunAt: run.NextRunAt}, nil
 	case "running":
+		if ev, ok := workflows.Find(evs, "effect_failed"); ok {
+			var f struct{ Error string }
+			_ = ev.Decode(&f)
+			return m.finish(ctx, tx, run, t, "failed", "the run could not be polled: "+f.Error)
+		}
 		if ev, ok := workflows.Find(evs, "run_finished"); ok {
 			return workflows.Result{State: "applying", Context: run.Context, NextRunAt: workflows.At(now.Add(applyWindow)),
 				Effects: []workflows.Effect{{Type: EffectApply, Payload: json.RawMessage(ev.Payload)}}}, nil

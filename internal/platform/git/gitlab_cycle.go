@@ -300,6 +300,8 @@ func (g *GitLab) ParseHook(h http.Header, body []byte) (*HookEvent, error) {
 			base.Action = "closed"
 		case "approved", "approval":
 			return &HookEvent{Kind: "review", Review: &ReviewEvent{EventID: id, Repo: repo, Number: p.OA.IID, State: "approved", Author: common.User.Username}}, nil
+		case "unapproved", "unapproval":
+			return &HookEvent{Kind: "review", Review: &ReviewEvent{EventID: id, Repo: repo, Number: p.OA.IID, State: "dismissed", Author: common.User.Username}}, nil
 		default:
 			return nil, nil
 		}

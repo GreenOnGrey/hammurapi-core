@@ -411,6 +411,13 @@ func (d *DB) SetPRReview(ctx context.Context, id uuid.UUID, review string) error
 	return err
 }
 
+// SetPRReviewIf sets the review state only while it is still from: a review
+// event processed during the provider sync wins over the stale sync result.
+func (d *DB) SetPRReviewIf(ctx context.Context, id uuid.UUID, from, to string) (bool, error) {
+	tag, err := d.q.Exec(ctx, `UPDATE pull_requests SET review = $3::pr_review WHERE id = $1 AND review = $2::pr_review`, id, from, to)
+	return tag.RowsAffected() == 1, err
+}
+
 // OpenPRs lists open PRs of services and reverts, those compared with the provider longest ago
 // first: the sync of FTR.HMR.DEV-0004 R17 goes round all of them, a batch at a time.
 func (d *DB) OpenPRs(ctx context.Context, limit int) ([]PR, error) {

@@ -381,9 +381,12 @@ func hunksOverlap(a, b lineHunk) bool {
 	case a.start == a.end && b.start == b.end:
 		return a.start == b.start
 	case a.start == a.end:
-		return b.start < a.start && a.start < b.end
+		// An insertion on the border of a changed range conflicts with it,
+		// as in git merge-file; returning false here also lets the other hunk
+		// advance the output past the insertion point.
+		return b.start <= a.start && a.start <= b.end
 	case b.start == b.end:
-		return a.start < b.start && b.start < a.end
+		return a.start <= b.start && b.start <= a.end
 	default:
 		return a.start < b.end && b.start < a.end
 	}
@@ -395,9 +398,9 @@ func overlapsSpan(h lineHunk, s, e int) bool {
 		if h.start == h.end {
 			return h.start == s
 		}
-		return h.start < s && s < h.end
+		return h.start <= s && s <= h.end
 	case h.start == h.end:
-		return s < h.start && h.start < e
+		return s <= h.start && h.start <= e
 	default:
 		return h.start < e && h.end > s
 	}

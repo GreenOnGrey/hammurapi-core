@@ -21,24 +21,27 @@ import (
 // GitHub implements Provider for github.com and GitHub Enterprise using a
 // GitHub App's user-to-server tokens.
 type GitHub struct {
-	api     *apiClient
-	baseURL string
-	repo    string // owner/name
-	oauth   oauth2.Config
-	app     *githubApp
+	api        *apiClient
+	graphqlURL string
+	baseURL    string
+	repo       string // owner/name
+	oauth      oauth2.Config
+	app        *githubApp
 }
 
 // NewGitHub builds a GitHub provider. baseURL is https://github.com or a GHE host.
 func NewGitHub(baseURL, oauthURL, repo, clientID, clientSecret string) *GitHub {
-	apiBase := "https://api.github.com"
+	apiBase, graphqlURL := "https://api.github.com", "https://api.github.com/graphql"
 	if baseURL != "https://github.com" {
 		apiBase = baseURL + "/api/v3"
+		graphqlURL = baseURL + "/api/graphql"
 	}
 	return &GitHub{
 		api: &apiClient{provider: "github", baseAPI: apiBase, http: newHTTPClient(),
 			authHeader: func(t string) (string, string) { return "Authorization", "Bearer " + t }},
-		baseURL: baseURL,
-		repo:    repo,
+		graphqlURL: graphqlURL,
+		baseURL:    baseURL,
+		repo:       repo,
 		oauth: oauth2.Config{
 			ClientID: clientID, ClientSecret: clientSecret,
 			Endpoint: oauth2.Endpoint{AuthURL: oauthURL + "/login/oauth/authorize", TokenURL: baseURL + "/login/oauth/access_token"},

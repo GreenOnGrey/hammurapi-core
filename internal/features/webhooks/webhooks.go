@@ -434,6 +434,30 @@ func (p *Processor) review(ctx context.Context, ev *git.ReviewEvent) error {
 	if p.botLogin != "" && strings.EqualFold(ev.Author, p.botLogin) {
 		return nil // the agent's own replies
 	}
+	state := ev.State
+	if state == "dismissed" {
+		// A dismissed review changes the aggregate reviewDecision; ask the
+		// provider for it (FTR.HMR.DEV-0004 R17). Without the answer, a review
+		// is required again instead of keeping the dismissed state.
+		state = cycledata.ReviewRequired
+		if p.provider != nil {
+			content := p.provider.ForRepo(ev.Repo)
+			tok, err := content.BotToken(ctx)
+			if err == nil {
+				info, getErr := content.GetPR(ctx, tok, ev.Number)
+				if getErr == nil {
+					if info.Review != "" {
+						state = info.Review
+					}
+				} else {
+					err = getErr
+				}
+			}
+			if err != nil {
+				slog.WarnContext(ctx, "pr review after dismissal", "repo", ev.Repo, "number", ev.Number, "err", err)
+			}
+		}
+	}
 	var comment *cycledata.PR
 	err := p.store.InTx(ctx, func(tx specdata.Store) error {
 		if ok, err := tx.MarkWebhookProcessed(ctx, ev.EventID); err != nil || !ok {
@@ -447,15 +471,18 @@ func (p *Processor) review(ctx context.Context, ev *git.ReviewEvent) error {
 		if err != nil {
 			return err
 		}
-		switch ev.State {
-		case "approved", "changes_requested":
-			if pr.Review != "not_required" || ev.State == "changes_requested" {
-				if err := cd.SetPRReview(ctx, pr.ID, ev.State); err != nil {
+		next := state
+		switch state {
+		case cycledata.ReviewApproved, cycledata.ReviewChangesRequested, cycledata.ReviewRequired, cycledata.ReviewNone:
+			var changed bool
+			next, changed = cycledata.ReconcileReview(*pr, state)
+			if changed {
+				if err := cd.SetPRReview(ctx, pr.ID, next); err != nil {
 					return err
 				}
 			}
 		}
-		if err := workflows.SendToFeature(ctx, tx.Q(), pr.FeatureID, "pr_updated", map[string]any{"prId": pr.ID, "review": ev.State}); err != nil {
+		if err := workflows.SendToFeature(ctx, tx.Q(), pr.FeatureID, "pr_updated", map[string]any{"prId": pr.ID, "review": next}); err != nil {
 			return err
 		}
 		if pr.ByAgent && pr.State == "open" && (ev.State == "changes_requested" || (ev.State == "commented" && strings.TrimSpace(ev.Body) != "")) {

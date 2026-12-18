@@ -174,4 +174,33 @@ func TestPRSync(t *testing.T) {
 	if changed || ciOf(get("o/web", 17)) != "failure" {
 		t.Fatalf("PCI-06 none over a report: changed %v, %s", changed, ciOf(get("o/web", 17)))
 	}
+
+	// PRV-02: the review decision of the provider updates the local review state;
+	// a dismissed review returns the agent PR to "required".
+	reviewPR := mkPR("o/web", 18, "#18 web", "h18", str("success"))
+	must(t, cd.SetPRReview(ctx, reviewPR.ID, "changes_requested"))
+	changed, err = svc.Apply(ctx, get("o/web", 18), prsync.State{Head: "h18", CI: git.CISuccess, Review: git.ReviewNone})
+	must(t, err)
+	if !changed || get("o/web", 18).Review != "required" {
+		t.Fatalf("PRV-02 dismissed review: changed %v review %q", changed, get("o/web", 18).Review)
+	}
+	changed, err = svc.Apply(ctx, get("o/web", 18), prsync.State{Head: "h18", CI: git.CISuccess, Review: git.ReviewApproved})
+	must(t, err)
+	if !changed || get("o/web", 18).Review != "approved" {
+		t.Fatalf("PRV-02 approved: changed %v review %q", changed, get("o/web", 18).Review)
+	}
+	changed, err = svc.Apply(ctx, get("o/web", 18), prsync.State{Head: "h18", CI: git.CISuccess, Review: git.ReviewChangesRequested})
+	must(t, err)
+	if !changed || get("o/web", 18).Review != "changes_requested" {
+		t.Fatalf("PRV-02 changes requested: changed %v review %q", changed, get("o/web", 18).Review)
+	}
+	// a stale sync result does not overwrite a review event processed while the sync was in flight
+	staleReview := get("o/web", 18)
+	staleReview.Review = "required"
+	must(t, cd.SetPRReview(ctx, reviewPR.ID, "approved"))
+	changed, err = svc.Apply(ctx, staleReview, prsync.State{Head: "h18", CI: git.CISuccess, Review: git.ReviewChangesRequested})
+	must(t, err)
+	if changed || get("o/web", 18).Review != "approved" {
+		t.Fatalf("PRV-02 concurrent review: changed %v review %q", changed, get("o/web", 18).Review)
+	}
 }
