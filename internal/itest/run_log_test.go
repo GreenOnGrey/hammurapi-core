@@ -103,21 +103,22 @@ func TestRunLog(t *testing.T) {
 		VALUES ('gate', 'gate_generation', $1, $2, '{tech,qa}', 1, 1)`, feature, writerRun)
 	must(t, err)
 
+	at := func(sec int) time.Time { return time.Date(2026, 12, 18, 7, 13, sec, 0, time.UTC) }
 	events := &fakeEvents{runs: map[string][]nabu.RunEvent{
 		codeRun.String(): {
-			{Seq: 1, Type: "started", Data: json.RawMessage(`{}`)},
-			{Seq: 2, Type: "text_delta", Data: json.RawMessage(`{"delta":"Реализую "}`)},
-			{Seq: 3, Type: "text_delta", Data: json.RawMessage(`{"delta":"миграции"}`)},
-			{Seq: 4, Type: "tool_call", Data: json.RawMessage(`{"id":"a","name":"bash","args":{"command":"go test ./..."}}`)},
-			{Seq: 5, Type: "tool_result", Data: json.RawMessage(`{"id":"a","name":"bash","isError":false,"summary":"ok"}`)},
-			{Seq: 6, Type: "completed", Data: json.RawMessage(`{"status":"succeeded"}`)},
+			{Seq: 1, Type: "started", At: at(40), Data: json.RawMessage(`{}`)},
+			{Seq: 2, Type: "text_delta", At: at(41), Data: json.RawMessage(`{"delta":"Реализую "}`)},
+			{Seq: 3, Type: "text_delta", At: at(42), Data: json.RawMessage(`{"delta":"миграции"}`)},
+			{Seq: 4, Type: "tool_call", At: at(43), Data: json.RawMessage(`{"id":"a","name":"bash","args":{"command":"go test ./..."}}`)},
+			{Seq: 5, Type: "tool_result", At: at(44), Data: json.RawMessage(`{"id":"a","name":"bash","isError":false,"summary":"ok"}`)},
+			{Seq: 6, Type: "completed", At: at(45), Data: json.RawMessage(`{"status":"succeeded"}`)},
 		},
 		writerRun.String(): {
 			{Seq: 1, Type: "tool_call", Data: json.RawMessage(`{"id":"s","name":"mcp__hammurapi__spec_read","args":{"featureKey":"FTR.FMS.CAR-0005"}}`)},
 			{Seq: 2, Type: "tool_call", Data: json.RawMessage(`{"id":"g","name":"mcp__hammurapi__submit_gate","args":{"area":"qa"}}`)},
 			{Seq: 3, Type: "completed", Data: json.RawMessage(`{"status":"succeeded"}`)},
 		},
-		liveRun.String():   {{Seq: 1, Type: "text_delta", Data: json.RawMessage(`{"delta":"идёт"}`)}},
+		liveRun.String():   {{Seq: 1, Type: "text_delta", At: at(50), Data: json.RawMessage(`{"delta":"идёт"}`)}},
 		queuedRun.String(): {{Seq: 1, Type: "started", Data: json.RawMessage(`{}`)}},
 		otherRun.String():  {{Seq: 1, Type: "completed", Data: json.RawMessage(`{}`)}},
 	}, hold: map[string]chan struct{}{liveRun.String(): make(chan struct{}), queuedRun.String(): make(chan struct{})}, broken: map[string]bool{writerRun.String(): true}}
@@ -180,8 +181,19 @@ func TestRunLog(t *testing.T) {
 	if got := strings.Join(kinds, " "); got != "message: tool: tool: done: step:branch step:commit" {
 		t.Fatalf("LOG-03 entries %s", got)
 	}
-	if m := entry(evs[0]); m.Text != "Реализую миграции" {
-		t.Fatalf("LOG-01 message %q", m.Text)
+	if m := entry(evs[0]); m.Text != "Реализую миграции" || m.At != "2026-12-18T07:13:41Z" {
+		t.Fatalf("LOG-01 message %+v", m)
+	}
+	// LOG-26: every entry of a finished run carries the time of its event of
+	// Nabu, and the tool result keeps the time of the call
+	if tool := entry(evs[1]); tool.At != "2026-12-18T07:13:43Z" {
+		t.Fatalf("LOG-26 tool at %q", tool.At)
+	}
+	if tool := entry(evs[2]); tool.Result == nil || tool.At != "2026-12-18T07:13:43Z" {
+		t.Fatalf("LOG-26 tool result at %q", tool.At)
+	}
+	if done := entry(evs[3]); done.At != "2026-12-18T07:13:45Z" {
+		t.Fatalf("LOG-26 done at %q", done.At)
 	}
 	if st := entry(evs[5]); st.Status != "failed" || !strings.Contains(st.Detail, "create the tree") || evs[5].ID != "6.2" {
 		t.Fatalf("LOG-03 the failed step %+v id %s", st, evs[5].ID)
@@ -205,6 +217,10 @@ func TestRunLog(t *testing.T) {
 	done()
 	if evs[0].Event != "reconnect" || len(evs) != 4 || entry(evs[1]).Tool != "mcp__hammurapi__spec_read" || entry(evs[3]).Kind != runlog.KindDone {
 		t.Fatalf("LOG-07, LOG-12 %+v", evs)
+	}
+	// an old Nabu without "at": a finished run has no time
+	if entry(evs[1]).At != "" {
+		t.Fatalf("LOG-26 old Nabu finished at %q", entry(evs[1]).At)
 	}
 	// LOG-08: a run of another feature
 	if resp, done := open(expert, otherRun, ""); resp.StatusCode != 404 {
@@ -238,8 +254,8 @@ func TestRunLog(t *testing.T) {
 	resp, done = open(expert, liveRun, "")
 	first = read(resp, func(e sseEvent) bool { return entry(e).Kind == runlog.KindMessage })
 	if len(first) != 2 || entry(first[0]).Kind != runlog.KindStatus || entry(first[0]).Status != "started" ||
-		entry(first[1]).Text != "идёт" || entry(first[1]).At == "" {
-		t.Fatalf("LOG-09 live %+v", first)
+		entry(first[1]).Text != "идёт" || entry(first[1]).At != "2026-12-18T07:13:50Z" {
+		t.Fatalf("LOG-09, LOG-26 live %+v", first)
 	}
 	if resp2, done2 := open(expert, codeRun, ""); resp2.StatusCode != 429 {
 		t.Fatalf("LOG-11 %d", resp2.StatusCode)
