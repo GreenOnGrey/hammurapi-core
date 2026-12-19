@@ -317,6 +317,8 @@ func (c *Client) CancelRun(ctx context.Context, runID string) error {
 type RunEvent struct {
 	Seq  int
 	Type string // started, text_delta, tool_call, tool_result, usage, error, completed, cancelled
+	// At is when Nabu stored the event (the SSE field "at"); zero for an old Nabu.
+	At   time.Time
 	Data json.RawMessage
 }
 
@@ -407,6 +409,10 @@ func readEventsOnce(ctx context.Context, eventsURL, token string, last *int, onE
 			ev.Seq, _ = strconv.Atoi(strings.TrimSpace(line[3:]))
 		case strings.HasPrefix(line, "event:"):
 			ev.Type = strings.TrimSpace(line[6:])
+		case strings.HasPrefix(line, "at:"):
+			if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(line[3:])); err == nil {
+				ev.At = t
+			}
 		case strings.HasPrefix(line, "data:"):
 			ev.Data = json.RawMessage(strings.TrimSpace(line[5:]))
 		case line == "":

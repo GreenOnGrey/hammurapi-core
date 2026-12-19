@@ -31,8 +31,8 @@ const (
 type Entry struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
-	// At is when Hammurapi got the event of a live run; Nabu keeps no time of
-	// its events, so the entries of a replayed run have none.
+	// At is the time of the event in Nabu; for an old Nabu of a live run it is
+	// when Hammurapi got the event, and a finished run has none.
 	At      string          `json:"at,omitempty"`
 	Text    string          `json:"text,omitempty"`
 	Tool    string          `json:"tool,omitempty"`
@@ -73,9 +73,13 @@ type assembler struct {
 	msgSeq  int
 	sent    int // the length of the text of msg already sent
 	lastSeq int
+	tools   map[string]string // tool call id -> its entry time
 }
 
-func (a *assembler) at() string {
+func (a *assembler) at(ev nabu.RunEvent) string {
+	if !ev.At.IsZero() {
+		return ev.At.UTC().Format(time.RFC3339)
+	}
 	if !a.live {
 		return ""
 	}
@@ -116,14 +120,14 @@ func (a *assembler) add(ev nabu.RunEvent) []Out {
 		if !a.live {
 			return nil
 		}
-		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "status", Kind: KindStatus, At: a.at(), Status: "started"}})
+		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "status", Kind: KindStatus, At: a.at(ev), Status: "started"}})
 	case "text_delta":
 		var d struct {
 			Delta string `json:"delta"`
 		}
 		_ = json.Unmarshal(ev.Data, &d)
 		if a.msg == nil {
-			a.msg, a.msgSeq, a.sent = &Entry{ID: "m" + id, Kind: KindMessage, At: a.at()}, ev.Seq, 0
+			a.msg, a.msgSeq, a.sent = &Entry{ID: "m" + id, Kind: KindMessage, At: a.at(ev)}, ev.Seq, 0
 		}
 		a.msg.Text += mask(d.Delta)
 		a.msgSeq = ev.Seq
@@ -135,10 +139,14 @@ func (a *assembler) add(ev nabu.RunEvent) []Out {
 			Args json.RawMessage `json:"args"`
 		}
 		_ = json.Unmarshal(ev.Data, &c)
-		e := Entry{ID: "t" + c.ID, Kind: KindTool, At: a.at(), Tool: c.Name, Args: json.RawMessage(mask(string(c.Args)))}
+		e := Entry{ID: "t" + c.ID, Kind: KindTool, At: a.at(ev), Tool: c.Name, Args: json.RawMessage(mask(string(c.Args)))}
 		if !json.Valid(e.Args) {
 			e.Args = nil
 		}
+		if a.tools == nil {
+			a.tools = map[string]string{}
+		}
+		a.tools[c.ID] = e.At
 		var bash struct {
 			Command string `json:"command"`
 		}
@@ -155,16 +163,22 @@ func (a *assembler) add(ev nabu.RunEvent) []Out {
 		}
 		_ = json.Unmarshal(ev.Data, &r)
 		res := mask(r.Summary)
-		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "t" + r.ID, Kind: KindTool, Tool: r.Name, IsError: r.IsError, Result: &res}})
+		at := a.tools[r.ID]
+		if at == "" {
+			// the stream starts at the result (Last-Event-ID after the call)
+			at = a.at(ev)
+		}
+		delete(a.tools, r.ID)
+		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "t" + r.ID, Kind: KindTool, At: at, Tool: r.Name, IsError: r.IsError, Result: &res}})
 	case "check_started", "check_finished":
-		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "c" + id, Kind: KindCheck, At: a.at(), Status: strings.TrimPrefix(ev.Type, "check_"),
+		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "c" + id, Kind: KindCheck, At: a.at(ev), Status: strings.TrimPrefix(ev.Type, "check_"),
 			Data: json.RawMessage(mask(string(ev.Data)))}})
 	case "stalled":
-		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "e" + id, Kind: KindStalled, At: a.at(), Data: ev.Data}})
+		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "e" + id, Kind: KindStalled, At: a.at(ev), Data: ev.Data}})
 	case "error":
-		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "e" + id, Kind: KindError, At: a.at(), Data: json.RawMessage(mask(string(ev.Data)))}})
+		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "e" + id, Kind: KindError, At: a.at(ev), Data: json.RawMessage(mask(string(ev.Data)))}})
 	case "completed", "cancelled":
-		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "done", Kind: KindDone, At: a.at(), Data: ev.Data}})
+		return append(a.close(), Out{Event: "entry", ID: id, Entry: Entry{ID: "done", Kind: KindDone, At: a.at(ev), Data: ev.Data}})
 	}
 	return nil // started, usage: not entries
 }

@@ -261,7 +261,9 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) error {
 		if rn.status == "queued" {
 			status = "queued"
 		}
-		write("entry", "", Entry{ID: "status", Kind: KindStatus, At: s.now().UTC().Format(time.RFC3339), Status: status})
+		// The synthetic status has no time of its own: the started event of
+		// Nabu replaces it with the time of that event (FTR.HMR.DEV-0004 R8).
+		write("entry", "", Entry{ID: "status", Kind: KindStatus, Status: status})
 	}
 
 	a := &assembler{live: !rn.finished, now: s.now, lastSeq: after}
